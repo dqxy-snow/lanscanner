@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>局域网扫描与 IP 冲突检测</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="logo"></span>
+    <div>
+      <h1>局域网扫描与 IP 冲突检测</h1>
+      <p class="sub">网段发现 · 网关识别 · 在线状态 · MAC 冲突判定</p>
+    </div>
+  </div>
+  <div class="caps" id="caps"></div>
+</header>
+
+<nav class="mode-bar">
+  <button type="button" class="mode active" data-mode="scan">快速扫描</button>
+  <button type="button" class="mode" data-mode="longping">长 Ping · 质量测试</button>
+</nav>
+
+<main id="view-scan">
+  <section class="panel setup">
+    <div class="panel-head">
+      <h2>扫描配置</h2>
+      <button class="link" id="btnMore" type="button">高级参数</button>
+    </div>
+
+    <div class="field">
+      <label for="nicSelect">探测网卡</label>
+      <select id="nicSelect"></select>
+      <p class="hint" id="nicHint">—</p>
+    </div>
+
+    <div class="field">
+      <label for="targets">目标网段</label>
+      <input id="targets" type="text" spellcheck="false"
+             placeholder="例：192.168.110.0/24  或  192.168.110.1-254  或  10.0.0.0/24, 10.0.1.0/24">
+      <div class="chips">
+        <button type="button" class="chip" id="chipLocal">本机网段</button>
+        <button type="button" class="chip" id="chipWhole">整段 /24</button>
+        <button type="button" class="chip" id="chipRange">1-254</button>
+      </div>
+      <p class="hint" id="targetHint">支持 CIDR、起止范围、逗号分隔多段</p>
+    </div>
+
+    <div class="field">
+      <label for="gateway">目标网关（可选）</label>
+      <input id="gateway" type="text" spellcheck="false"
+             placeholder="留空自动识别，如 192.168.190.254">
+      <p class="hint">跨网段扫描时若自动识别不准，填这里可强制指定</p>
+    </div>
+
+    <div class="advanced" id="advanced" hidden>
+      <div class="grid3">
+        <div class="field">
+          <label for="concurrency">并发数</label>
+          <input id="concurrency" type="number" min="8" max="1024" step="8" value="256">
+        </div>
+        <div class="field">
+          <label for="timeout">超时（秒）</label>
+          <input id="timeout" type="number" min="0.3" max="10" step="0.1" value="1">
+        </div>
+        <div class="field">
+          <label for="arpRounds">ARP 轮数</label>
+          <input id="arpRounds" type="number" min="1" max="6" step="1" value="3">
+        </div>
+      </div>
+      <label class="check"><input type="checkbox" id="chkArp" checked>
+        <span>启用 ARP 深度探测（本机广播域内，可拿 MAC 与判冲突）</span></label>
+      <label class="check"><input type="checkbox" id="chkConflict" checked>
+        <span>多轮 ARP 比对检测 IP 冲突（推荐，会增加约 2 秒）</span></label>
+      <label class="check"><input type="checkbox" id="chkHostname" checked>
+        <span>反查主机名（NetBIOS / mDNS，仅对在线设备）</span></label>
+    </div>
+
+    <div class="actions">
+      <button id="btnScan" class="primary" type="button">开始扫描</button>
+      <button id="btnCancel" class="ghost" type="button" disabled>取消</button>
+    </div>
+    <p class="error" id="errorBox" hidden></p>
+  </section>
+
+  <section class="panel result">
+    <div class="progress-wrap">
+      <div class="progress-top">
+        <span id="phaseText">等待开始</span>
+        <span id="progressText">0 / 0</span>
+      </div>
+      <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+      <div class="progress-meta" id="progressMeta"></div>
+    </div>
+
+    <div class="stats">
+      <div class="stat"><span class="k">地址总数</span><b id="statTotal">0</b></div>
+      <div class="stat"><span class="k">在线</span><b id="statOnline" class="c-online">0</b></div>
+      <div class="stat"><span class="k">离线</span><b id="statOffline" class="c-off">0</b></div>
+      <div class="stat"><span class="k">IP 冲突</span><b id="statConflict" class="c-conflict">0</b></div>
+      <div class="stat"><span class="k">地址利用率</span><b id="statUsage">0%</b></div>
+    </div>
+
+    <div class="gateway-card" id="gatewayCard" hidden>
+      <div class="gw-main">
+        <div class="gw-left">
+          <span class="gw-tag">目标网段网关</span>
+          <b id="gwIp">—</b>
+          <span class="gw-source" id="gwSource"></span>
+        </div>
+        <div class="gw-right">
+          <span id="gwMac">—</span>
+          <span id="gwVendor">—</span>
+          <span id="gwLatency"></span>
+        </div>
+      </div>
+      <p class="gw-evidence" id="gwEvidence" hidden></p>
+      <div class="gw-candidates" id="gwCandidates" hidden></div>
+    </div>
+
+    <div class="toolbar">
+      <div class="tabs" id="tabs">
+        <button type="button" class="tab active" data-status="all">全部</button>
+        <button type="button" class="tab" data-status="online">在线</button>
+        <button type="button" class="tab" data-status="offline">离线</button>
+        <button type="button" class="tab" data-status="conflict">冲突</button>
+        <button type="button" class="tab" data-status="gateway">网关</button>
+      </div>
+      <div class="toolbar-right">
+        <input id="search" type="search" placeholder="搜 IP / MAC / 主机名 / 厂商">
+        <button id="btnExport" class="ghost" type="button" disabled>导出 CSV</button>
+      </div>
+    </div>
+
+    <div class="notes" id="notes" hidden></div>
+
+    <div class="table-wrap">
+      <table class="hosts">
+        <thead>
+          <tr>
+            <th>IP 地址</th>
+            <th>状态</th>
+            <th>延迟</th>
+            <th>MAC 地址</th>
+            <th>厂商</th>
+            <th>主机名</th>
+            <th>探测方式</th>
+            <th>备注</th>
+          </tr>
+        </thead>
+        <tbody id="tbody">
+          <tr class="empty"><td colspan="8">还没有数据，先配置网段并开始扫描</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="pager">
+      <span id="pageInfo">—</span>
+      <div class="pager-btns">
+        <button type="button" class="ghost" id="btnPrev" disabled>上一页</button>
+        <button type="button" class="ghost" id="btnNext" disabled>下一页</button>
+        <select id="pageSize">
+          <option value="100" selected>每页 100</option>
+          <option value="200">每页 200</option>
+          <option value="500">每页 500</option>
+        </select>
+      </div>
+    </div>
+  </section>
+</main>
+
+<main id="view-longping" hidden>
+  <section class="panel setup">
+    <div class="panel-head">
+      <h2>长 Ping 配置</h2>
+    </div>
+
+    <div class="field">
+      <label for="lpTargets">目标地址（可多个，可跨网段）</label>
+      <textarea id="lpTargets" rows="4" spellcheck="false"
+                placeholder="每行一个，或用逗号分隔，例如：
+192.168.190.1
+192.168.110.1, 192.168.110.254
+192.168.190.0/24"></textarea>
+      <div class="chips">
+        <button type="button" class="chip" id="lpChipGateway">本机网关</button>
+        <button type="button" class="chip" id="lpChipLocal">本机网段</button>
+        <button type="button" class="chip" id="lpChipClear">清空</button>
+      </div>
+      <p class="hint" id="lpTargetHint">支持单个地址、网段、起止范围；多个用换行/逗号/空格分隔，可跨网段</p>
+    </div>
+
+    <div class="grid3">
+      <div class="field">
+        <label for="lpInterval">发包间隔</label>
+        <select id="lpInterval">
+          <option value="0.5">0.5 秒</option>
+          <option value="1" selected>1 秒</option>
+          <option value="2">2 秒</option>
+          <option value="5">5 秒</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="lpDuration">持续时长</label>
+        <select id="lpDuration">
+          <option value="30">30 秒</option>
+          <option value="60" selected>60 秒</option>
+          <option value="180">3 分钟</option>
+          <option value="300">5 分钟</option>
+          <option value="600">10 分钟</option>
+          <option value="0">手动停止</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="lpConcurrency">并发</label>
+        <input id="lpConcurrency" type="number" min="8" max="512" step="8" value="128">
+      </div>
+    </div>
+
+    <div class="actions">
+      <button id="lpStart" class="primary" type="button">开始长 Ping</button>
+      <button id="lpStop" class="ghost" type="button" disabled>停止</button>
+    </div>
+    <p class="error" id="lpError" hidden></p>
+    <p class="hint">评级依据：丢包率 + 抖动 + 平均延迟综合判定</p>
+  </section>
+
+  <section class="panel result">
+    <div class="progress-wrap">
+      <div class="progress-top">
+        <span id="lpPhase">等待开始</span>
+        <span id="lpProgressText">0 轮</span>
+      </div>
+      <div class="progress-bar"><div class="progress-fill" id="lpProgressFill"></div></div>
+      <div class="progress-meta" id="lpMeta"></div>
+    </div>
+
+    <div class="stats stats-6">
+      <div class="stat"><span class="k">目标数</span><b id="lpTotal">0</b></div>
+      <div class="stat"><span class="k">有响应</span><b id="lpAlive" class="c-online">0</b></div>
+      <div class="stat" title="从未响应的地址，可能本来就没有设备"><span class="k">不通</span><b id="lpDead" class="c-conflict">0</b></div>
+      <div class="stat" title="仅统计有响应的目标，空地址不计入"><span class="k">平均丢包</span><b id="lpLoss">0%</b></div>
+      <div class="stat"><span class="k">平均延迟</span><b id="lpRtt">—</b></div>
+      <div class="stat"><span class="k">综合评级</span><b id="lpGrade">—</b></div>
+    </div>
+
+    <div class="notes" id="lpWorst" hidden></div>
+
+    <div class="toolbar">
+      <div class="sort-bar">
+        <span class="sort-label">排序</span>
+        <button type="button" class="tab active" data-lpsort="ip">IP</button>
+        <button type="button" class="tab" data-lpsort="loss">丢包率</button>
+        <button type="button" class="tab" data-lpsort="jitter">抖动</button>
+        <button type="button" class="tab" data-lpsort="rtt">延迟</button>
+      </div>
+      <div class="toolbar-right">
+        <button id="lpExport" class="ghost" type="button" disabled>导出 CSV</button>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table class="hosts">
+        <thead>
+          <tr>
+            <th>IP 地址</th>
+            <th>评级</th>
+            <th>丢包率</th>
+            <th>发送/接收</th>
+            <th>最小</th>
+            <th>平均</th>
+            <th>最大</th>
+            <th>抖动</th>
+            <th>连续丢包</th>
+            <th>趋势</th>
+          </tr>
+        </thead>
+        <tbody id="lpTbody">
+          <tr class="empty"><td colspan="10">配置目标后点击「开始长 Ping」</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="pager">
+      <span id="lpPageInfo">—</span>
+      <div class="pager-btns">
+        <button type="button" class="ghost" id="lpPrev" disabled>上一页</button>
+        <button type="button" class="ghost" id="lpNext" disabled>下一页</button>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script src="/static/app.js"></script>
+<script src="/static/longping.js"></script>
+</body>
+</html>
