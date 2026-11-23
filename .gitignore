@@ -1,0 +1,33 @@
+# Python 缓存
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# 虚拟环境 / 便携 Python
+venv/
+.python/
+env/
+
+# 打包产物（exe 建议用 GitHub Releases 发布，不进仓库）
+LanScanner.exe
+build/
+dist/
+*.spec
+
+# 部署包（可重新生成）
+lanscanner-deploy.tar.gz
+
+# 运行时日志 / PID
+*.log
+*.pid
+
+# 本地配置（含个人 IP / 端口）
+netping.conf
+
+# 应用数据
+.workbuddy/
+
+# 系统文件
+.DS_Store
+Thumbs.db
+desktop.ini
