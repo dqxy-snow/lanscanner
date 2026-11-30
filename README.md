@@ -1,8 +1,14 @@
 # 局域网扫描与 IP 冲突检测工具
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-lightgrey.svg)](#二快速开始)
+[![Python](https://img.shields.io/badge/Python-3.8%2B-3776AB.svg)](https://www.python.org/)
+
 面向运维现场的局域网地址扫描工具：输入一个网段，几秒内看清**谁在线、谁离线、谁是网关、哪个 IP 有冲突**。
 
 浏览器界面 + 本地后端，双击 `LanScanner.exe` 即可使用，无需安装数据库、不上传任何数据。
+
+> **开源协议 MIT**：欢迎自由使用、修改、分发，甚至商用，只需保留版权声明。二次开发见[第九节](#九开源协议与二次开发)。
 
 ---
 
@@ -360,3 +366,76 @@ python -m PyInstaller --noconfirm --onefile --uac-admin --name LanScanner ^
 
 **Q：会不会影响生产网络？**
 工具只做被动应答收集与轻量 ARP/ICMP 探测，不发送任何配置命令。但大段扫描仍会产生广播风暴风险，生产环境建议在业务低峰期、并适当降低并发。
+
+---
+
+## 九、开源协议与二次开发
+
+### 协议
+
+本项目采用 **MIT License**，全文见 [LICENSE](LICENSE)。简单说，你可以：
+
+| 允许 | 说明 |
+|---|---|
+| ✅ 自由使用 | 公司内部、个人、商用都可以，无需付费、无需申请 |
+| ✅ 自由修改 | 改代码、删功能、加功能，不用告诉作者 |
+| ✅ 自由分发 | 原样或改过的版本都可以再发布、打包、上架 |
+| ✅ 商用 | 集成进自己的产品或对外提供服务 |
+| ✅ 私有化 | 改完可以闭源，不必开源你的修改 |
+
+**唯一要求**：保留原作者的版权声明和协议文本（把 `LICENSE` 文件留在副本里即可）。
+
+> 前提：使用本工具扫描、探测的网络必须是你**有权管理或已获得授权**的网络。未经授权扫描他人网络在多数国家和地区属于违法行为，相关责任由使用者自行承担。
+
+### 二次开发
+
+**环境准备**
+
+```bash
+git clone https://github.com/wxx134679/lanscanner.git
+cd lanscanner
+python -m venv venv
+# Windows
+venv\Scripts\activate
+# Linux
+source venv/bin/activate
+
+pip install -r requirements.txt
+python -m app.main          # 开发模式直接跑，改动即时生效
+```
+
+**代码结构**
+
+| 目录 | 职责 |
+|---|---|
+| `app/main.py` | FastAPI 入口，挂载所有路由与静态文件 |
+| `app/config.py` | 配置读取：环境变量 > `netping.conf` > 默认值 |
+| `app/api/` | HTTP 接口层，一个文件一组功能（扫描 / 长 Ping / 端口 / 追踪 / 历史 / 巡检） |
+| `app/core/` | 纯逻辑层，不含 Web 依赖（ARP、ICMP、网关、扫描任务、历史库等） |
+| `web/` | 原生 HTML/CSS/JS 前端，无构建步骤，改完刷新即生效 |
+
+**加一个新功能页的标准流程**
+
+1. `app/core/xxx.py` 写核心逻辑（耗时操作设计成 job 模式：创建任务 → 后台跑 → 可查询进度）
+2. `app/api/xxx.py` 暴露接口，并在 `app/main.py` 里 `include_router`
+3. `web/index.html` 加 `<button data-mode="xxx">` 和 `<main id="view-xxx">`
+4. `web/xxx.js` 写前端逻辑，在 `web/longping.js` 的 `switchMode` 里注册该页面
+5. 重新打包 exe（见下方命令），前端改动必须重新打包才会进 exe
+
+**重新打包 exe**
+
+```bash
+pip install pyinstaller
+python -m PyInstaller --noconfirm --onefile --uac-admin --name LanScanner ^
+  --add-data "web;web" ^
+  --hidden-import app.main --hidden-import app.api.portcheck ^
+  --hidden-import app.api.traceroute --hidden-import app.api.portmatrix ^
+  --hidden-import app.api.history --hidden-import app.api.patrol ^
+  --paths . launcher.py
+```
+
+两个易错点：`--add-data` 的 `web` 路径必须能被解析到（用绝对路径最稳，相对 `--specpath` 会报 `Unable to find`）；打包入口必须是 `launcher.py`，不再是 `app/main.py`，否则包内相对导入会失败。
+
+**欢迎贡献**
+
+发现 bug 或有改进想法，直接开 Issue 或提 Pull Request。如果加了新功能，建议同步更新本 README 的「能力清单」一节。
