@@ -392,7 +392,7 @@ python -m PyInstaller --noconfirm --onefile --uac-admin --name LanScanner ^
 **环境准备**
 
 ```bash
-git clone https://github.com/wxx134679/lanscanner.git
+git clone https://github.com/dqxy-snow/lanscanner.git
 cd lanscanner
 python -m venv venv
 # Windows
