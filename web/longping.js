@@ -49,12 +49,19 @@ function sparkline(samples) {
 /* ---------------- 模式切换 ---------------- */
 
 function switchMode(mode) {
+  try { localStorage.setItem('netping_mode', mode); } catch (e) { /* ignore */ }
   document.querySelectorAll('.mode').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.mode === mode);
   });
-  $('view-scan').hidden = mode !== 'scan';
-  $('view-longping').hidden = mode !== 'longping';
+  ['scan', 'longping', 'portcheck', 'traceroute', 'history', 'patrol'].forEach((m) => {
+    const view = $('view-' + m);
+    if (view) view.hidden = m !== mode;
+  });
   if (mode === 'longping') lpFillDefaults();
+  if (mode === 'portcheck' && typeof pcFillDefaults === 'function') pcFillDefaults();
+  if (mode === 'traceroute' && typeof trFillDefaults === 'function') trFillDefaults();
+  if (mode === 'history' && typeof histLoad === 'function') histLoad();
+  if (mode === 'patrol' && typeof ptInit === 'function') ptInit();
 }
 
 function lpCurrentNic() {
@@ -370,11 +377,24 @@ lpBind();
     const live = (data.items || []).find((j) =>
       ['running', 'pending', 'stopping'].includes(j.state));
     if (!live) return;
-    switchMode('longping');
     lp.jobId = live.id;
+    // 恢复原始目标地址到输入框（覆盖 lpFillDefaults 填的网关）
+    if (live.targets) {
+      $('lpTargets').value = live.targets;
+      lpUpdateHint();
+    }
     lpSetRunning(true);
     lpRender(live);
     lpLoadRows();
     lpTick();
   }).catch(() => {});
+})();
+
+/* 记住当前标签页，刷新后停留在原页而不是跳回首页 */
+(function restoreMode() {
+  let saved = null;
+  try { saved = localStorage.getItem('netping_mode'); } catch (e) { /* ignore */ }
+  if (saved && ['scan', 'longping', 'portcheck', 'traceroute'].includes(saved)) {
+    switchMode(saved);
+  }
 })();

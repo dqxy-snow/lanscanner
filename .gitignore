@@ -24,7 +24,8 @@ lanscanner-deploy.tar.gz
 # 本地配置（含个人 IP / 端口）
 netping.conf
 
-# 应用数据
+# 应用数据（扫描历史快照等运行时生成，不进仓库）
+data/
 .workbuddy/
 
 # 系统文件

@@ -213,6 +213,7 @@ async function startScan() {
       body: JSON.stringify(payload),
     });
     state.jobId = created.id;
+    state.savedHistory = false;
     state.page = 1;
     poll();
   } catch (err) {
@@ -244,6 +245,14 @@ async function tick() {
       setRunning(false);
       $('btnExport').disabled = false;
       loadHosts();
+      if (!state.savedHistory) {
+        state.savedHistory = true;
+        api('/api/history', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ job_id: state.jobId }),
+        }).catch(() => {});
+      }
     }
   } catch (err) {
     setRunning(false);
@@ -493,14 +502,72 @@ function bind() {
 bind();
 loadInfo()
   .then(() => {
+    // 网卡下拉是异步填充的，这里在选项就绪后补一次恢复
+    try {
+      const savedNic = localStorage.getItem('netping_field_nicSelect');
+      if (savedNic && $('nicSelect')) {
+        const exists = Array.from($('nicSelect').options)
+          .some((opt) => opt.value === savedNic);
+        if (exists) $('nicSelect').value = savedNic;
+      }
+    } catch (e) { /* ignore */ }
     const preset = new URLSearchParams(location.search).get('job');
-    if (!preset) return;
-    state.jobId = preset;
-    state.polls = 0;
-    $('btnExport').disabled = false;
-    tick();
+    if (preset) {
+      state.jobId = preset;
+      state.polls = 0;
+      $('btnExport').disabled = false;
+      tick();
+      return;
+    }
+    // 刷新后恢复正在运行的扫描（后端 job 仍在跑）
+    api('/api/scans').then((data) => {
+      const live = (data.items || []).find((j) =>
+        ['running', 'cancelling', 'pending'].includes(j.state));
+      if (!live) return;
+      state.jobId = live.id;
+      state.polls = 0;
+      setRunning(true);
+      $('btnExport').disabled = false;
+      if (live.targets) $('targets').value = live.targets;
+      tick();
+    }).catch(() => {});
   })
   .catch((err) => {
     showError('初始化失败：' + err.message
       + '（请确认服务已启动，且浏览器未拦截本地请求）');
   });
+
+/* ---------------- 输入内容持久化：刷新页面不丢填写内容 ---------------- */
+(function persistInputs() {
+  const PREFIX = 'netping_field_';
+  const fields = () => document.querySelectorAll(
+    'input[id], textarea[id], select[id]');
+
+  fields().forEach((el) => {
+    const saved = localStorage.getItem(PREFIX + el.id);
+    if (saved === null) return;
+    if (el.type === 'checkbox') {
+      el.checked = saved === '1';
+    } else {
+      el.value = saved;
+    }
+  });
+
+  const save = (el) => {
+    if (!el || !el.id) return;
+    if (el.type === 'checkbox') {
+      localStorage.setItem(PREFIX + el.id, el.checked ? '1' : '0');
+    } else {
+      localStorage.setItem(PREFIX + el.id, el.value);
+    }
+  };
+
+  ['input', 'change'].forEach((evt) => {
+    document.addEventListener(evt, (e) => {
+      const el = e.target;
+      if (el && el.id && ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName)) {
+        save(el);
+      }
+    }, true);
+  });
+})();
