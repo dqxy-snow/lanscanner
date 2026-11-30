@@ -12,8 +12,13 @@ from fastapi import FastAPI, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from .api.history import router as history_router
 from .api.longping import router as longping_router
+from .api.patrol import router as patrol_router
+from .api.portcheck import router as portcheck_router
+from .api.portmatrix import router as portmatrix_router
 from .api.routes import router
+from .api.traceroute import router as traceroute_router
 from .config import settings
 
 APP_NAME = "局域网扫描与 IP 冲突检测工具"
@@ -33,6 +38,11 @@ app = FastAPI(title=APP_NAME, version=APP_VERSION, docs_url="/docs",
               redoc_url=None)
 app.include_router(router)
 app.include_router(longping_router)
+app.include_router(portcheck_router)
+app.include_router(traceroute_router)
+app.include_router(portmatrix_router)
+app.include_router(history_router)
+app.include_router(patrol_router)
 
 if WEB_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")

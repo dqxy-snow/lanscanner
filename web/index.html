@@ -22,6 +22,10 @@
 <nav class="mode-bar">
   <button type="button" class="mode active" data-mode="scan">快速扫描</button>
   <button type="button" class="mode" data-mode="longping">长 Ping · 质量测试</button>
+  <button type="button" class="mode" data-mode="portcheck">端口探测</button>
+  <button type="button" class="mode" data-mode="traceroute">路由追踪</button>
+  <button type="button" class="mode" data-mode="history">历史对比</button>
+  <button type="button" class="mode" data-mode="patrol">定时巡检</button>
 </nav>
 
 <main id="view-scan">
@@ -294,7 +298,233 @@
   </section>
 </main>
 
+<main id="view-portcheck" hidden>
+  <section class="panel setup">
+    <div class="panel-head">
+      <h2>端口探测</h2>
+      <div class="seg" id="pcMode">
+        <button type="button" class="seg-btn active" data-pcmode="single">单目标</button>
+        <button type="button" class="seg-btn" data-pcmode="multi">多目标矩阵</button>
+      </div>
+    </div>
+
+    <div class="field">
+      <label for="pcHost" id="pcHostLabel">目标地址（IP 或域名）</label>
+      <input id="pcHost" type="text" spellcheck="false"
+             placeholder="例：192.168.110.1  或  www.example.com  或  192.168.110.1:22">
+      <textarea id="pcHosts" rows="5" spellcheck="false" hidden
+                placeholder="每行一个 IP，例如：&#10;192.168.110.1&#10;192.168.110.2, 192.168.110.3"></textarea>
+      <p class="hint" id="pcHostHint">可只填地址，端口写在下面；也可在地址后带 :端口 自动识别</p>
+    </div>
+
+    <div class="field">
+      <label for="pcPorts">端口号（自己填，可多个 / 范围）</label>
+      <input id="pcPorts" type="text" spellcheck="false"
+             placeholder="例：22,80,443  或  1-1024  或  3306 3389">
+      <div class="chips">
+        <button type="button" class="chip" id="pcChipCommon">常用端口</button>
+        <button type="button" class="chip" id="pcChipWeb">Web 端口</button>
+        <button type="button" class="chip" id="pcChipClear">清空</button>
+      </div>
+      <p class="hint" id="pcHint">支持逗号/空格分隔，支持范围 1-1024，单次最多 2000 个</p>
+    </div>
+
+    <div class="grid3">
+      <div class="field">
+        <label for="pcTimeout">连接超时（秒）</label>
+        <input id="pcTimeout" type="number" min="0.3" max="10" step="0.5" value="2">
+      </div>
+    </div>
+
+    <div class="actions">
+      <button id="pcStart" class="primary" type="button">开始探测</button>
+    </div>
+    <p class="error" id="pcError" hidden></p>
+    <p class="hint">TCP 连接探测：能判断服务是否开放，不需要管理员权限</p>
+  </section>
+
+  <section class="panel result">
+    <div id="pcSingle">
+      <div class="progress-wrap">
+        <div class="progress-top">
+          <span id="pcPhase">等待开始</span>
+          <span id="pcProgressText">—</span>
+        </div>
+        <div class="progress-bar"><div class="progress-fill" id="pcProgressFill"></div></div>
+        <div class="progress-meta" id="pcMeta"></div>
+      </div>
+
+      <div class="stats">
+        <div class="stat"><span class="k">探测端口</span><b id="pcTotal">0</b></div>
+        <div class="stat"><span class="k">开放</span><b id="pcOpen" class="c-online">0</b></div>
+        <div class="stat"><span class="k">关闭</span><b id="pcClosed" class="c-off">0</b></div>
+        <div class="stat"><span class="k">超时/失败</span><b id="pcFail" class="c-conflict">0</b></div>
+        <div class="stat"><span class="k">总耗时</span><b id="pcElapsed">—</b></div>
+      </div>
+
+      <div class="toolbar">
+        <div class="tabs" id="pcTabs">
+          <button type="button" class="tab active" data-pcstatus="all">全部</button>
+          <button type="button" class="tab" data-pcstatus="open">开放</button>
+          <button type="button" class="tab" data-pcstatus="closed">关闭</button>
+          <button type="button" class="tab" data-pcstatus="fail">超时/失败</button>
+        </div>
+        <div class="toolbar-right">
+          <button id="pcExport" class="ghost" type="button" disabled>导出 CSV</button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="hosts">
+          <thead>
+            <tr>
+              <th>端口</th>
+              <th>服务</th>
+              <th>状态</th>
+              <th>耗时</th>
+              <th>说明</th>
+            </tr>
+          </thead>
+          <tbody id="pcTbody">
+            <tr class="empty"><td colspan="5">填地址和端口后点击「开始探测」</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="pcMulti" hidden>
+      <div class="progress-top" style="margin-bottom:14px">
+        <span id="pmPhase">等待开始</span>
+        <span id="pmMeta"></span>
+      </div>
+      <div class="matrix-wrap" id="pmMatrix">
+        <div class="empty-tip">填多个目标和端口后点击「开始探测」</div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<main id="view-traceroute" hidden>
+  <section class="panel setup">
+    <div class="panel-head">
+      <h2>路由追踪配置</h2>
+    </div>
+
+    <div class="field">
+      <label for="trTarget">目标地址（IP 或域名）</label>
+      <input id="trTarget" type="text" spellcheck="false"
+             placeholder="例：192.168.110.1  或  www.baidu.com">
+      <p class="hint">沿路径显示每一跳的 IP 与延迟，定位在哪一跳开始丢包或延迟飙升</p>
+    </div>
+
+    <div class="grid3">
+      <div class="field">
+        <label for="trMaxHops">最大跳数</label>
+        <input id="trMaxHops" type="number" min="1" max="64" value="20">
+      </div>
+      <div class="field">
+        <label for="trTimeout">每跳超时(ms)</label>
+        <input id="trTimeout" type="number" min="100" max="5000" step="100" value="500">
+      </div>
+    </div>
+
+    <div class="actions">
+      <button id="trStart" class="primary" type="button">开始追踪</button>
+    </div>
+    <p class="error" id="trError" hidden></p>
+    <p class="hint">追踪需要几秒到十几秒，请耐心等待</p>
+  </section>
+
+  <section class="panel result">
+    <div class="progress-top" style="margin-bottom:14px">
+      <span id="trPhase">等待开始</span>
+      <span id="trMeta"></span>
+    </div>
+    <div class="trace-list" id="trList">
+      <div class="empty-tip">填目标地址后点击「开始追踪」</div>
+    </div>
+  </section>
+</main>
+
+<main id="view-history" hidden>
+  <section class="panel setup">
+    <div class="panel-head">
+      <h2>历史对比</h2>
+    </div>
+    <div class="field">
+      <label for="histBase">对比基准（较早的快照）</label>
+      <select id="histBase"></select>
+    </div>
+    <div class="field">
+      <label for="histTarget">对比目标（较新的快照）</label>
+      <select id="histTarget"></select>
+    </div>
+    <div class="actions">
+      <button id="histDiffBtn" class="primary" type="button">对比差异</button>
+      <button id="histRefresh" class="ghost" type="button">刷新列表</button>
+    </div>
+    <p class="error" id="histError" hidden></p>
+    <p class="hint">每次扫描完成自动保存快照（保留最近 50 次）</p>
+  </section>
+
+  <section class="panel result">
+    <div class="stats">
+      <div class="stat"><span class="k">新增设备</span><b id="histAdded" class="c-online">0</b></div>
+      <div class="stat"><span class="k">下线设备</span><b id="histRemoved" class="c-off">0</b></div>
+      <div class="stat"><span class="k">发生变化</span><b id="histChanged" class="c-conflict">0</b></div>
+    </div>
+    <div id="histResult">
+      <div class="empty-tip">选择两个快照后点击「对比差异」</div>
+    </div>
+  </section>
+</main>
+
+<main id="view-patrol" hidden>
+  <section class="panel setup">
+    <div class="panel-head">
+      <h2>定时巡检 · 告警</h2>
+    </div>
+    <div class="field">
+      <label for="ptTargets">巡检网段</label>
+      <input id="ptTargets" type="text" spellcheck="false"
+             placeholder="例：192.168.110.0/24">
+    </div>
+    <div class="grid3">
+      <div class="field">
+        <label for="ptInterval">间隔（分钟）</label>
+        <input id="ptInterval" type="number" min="1" max="1440" value="5">
+      </div>
+    </div>
+    <div class="field">
+      <label for="ptWebhook">告警 Webhook（企业微信 / 钉钉机器人，可留空）</label>
+      <input id="ptWebhook" type="text" spellcheck="false"
+             placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...">
+      <p class="hint">设备上线/下线时推送文本消息到该地址</p>
+    </div>
+    <div class="actions">
+      <button id="ptStart" class="primary" type="button">开始巡检</button>
+      <button id="ptStop" class="ghost" type="button" disabled>停止</button>
+    </div>
+    <p class="error" id="ptError" hidden></p>
+  </section>
+
+  <section class="panel result">
+    <div class="stats">
+      <div class="stat"><span class="k">状态</span><b id="ptState">已停止</b></div>
+      <div class="stat"><span class="k">在线设备</span><b id="ptOnline" class="c-online">0</b></div>
+      <div class="stat"><span class="k">已扫次数</span><b id="ptCount">0</b></div>
+      <div class="stat"><span class="k">上次巡检</span><b id="ptLast" style="font-size:13px">—</b></div>
+    </div>
+    <div class="panel-head" style="margin-top:16px"><h2>告警记录</h2></div>
+    <div id="ptAlerts"><div class="empty-tip">暂无告警</div></div>
+  </section>
+</main>
+
 <script src="/static/app.js"></script>
 <script src="/static/longping.js"></script>
+<script src="/static/portcheck.js"></script>
+<script src="/static/traceroute.js"></script>
+<script src="/static/history.js"></script>
+<script src="/static/patrol.js"></script>
 </body>
 </html>
