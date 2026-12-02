@@ -4,8 +4,10 @@
 1. 系统 ARP 缓存 —— 瞬时、零权限，先给出已知邻接
 2. ARP 多轮广播 —— 仅本机广播域，1~5 秒，拿全 MAC 并判定冲突
 3. ICMP 并发探测 —— 全量兜底，覆盖跨网段与禁 ping 之外的地址
-4. MAC 补全（SendARP）—— 只对广播域内在线地址，跨网段的不做（会阻塞 3 秒）
-5. 主机名反查 —— 仅在线地址，数量受限
+4. 二次 ARP 缓存 —— ICMP 逼出 ARP 解析，捞回「禁 ping 但存活」的设备
+5. 降级冲突探测 —— 无 Npcap 时用多轮 SendARP 找多 MAC 应答
+6. MAC 补全（SendARP）—— 只对广播域内在线地址，跨网段的不做（会阻塞 3 秒）
+7. 主机名反查 —— 仅在线地址，数量受限
 """
 from __future__ import annotations
 
@@ -193,8 +195,9 @@ class ScanJob:
             return
         if not arp_mod.scapy_ready():
             self.notes.append(
-                f"ARP 深度探测不可用：{arp_mod.SCAPY_ERROR or '缺少 scapy/Npcap'}。"
-                "已降级为 ICMP 探测；MAC 改由 SendARP 补全，冲突检测可能不完整")
+                f"未启用 ARP 广播（{arp_mod.SCAPY_ERROR or '缺少 scapy/Npcap'}）："
+                "已改用 ICMP + 系统 ARP 缓存 + 多轮 SendARP 三条通道，"
+                "设备发现与 MAC 识别不受影响；" "仅「同一 IP 多设备同时应答」的冲突可能漏判")
             return
         if not scope:
             self.notes.append("本次目标不在本机广播域内，跳过 ARP 探测（跨网段无法获取 MAC）")
@@ -324,6 +327,117 @@ class ScanJob:
                     return
 
         await asyncio.gather(*(ping_one(ip) for ip in self.ips))
+
+    async def _phase_arp_cache_refresh(self) -> None:
+        """ICMP 之后再读一次系统 ARP 缓存，捞回「禁 ping 但存活」的设备。
+
+        ICMP 探测会强制操作系统对每个目标做 ARP 解析（因为发 IP 包必须先有 MAC），
+        即使对方屏蔽了 ICMP，它在 ARP 层仍然会应答，条目就会落进系统 ARP 缓存。
+
+        这是没有 Npcap 时最接近 ARP 广播扫描的替代方案：ARP 广播能发现的设备，
+        这里同样能发现，区别只是冲突检测要靠后面的多轮 SendARP 补。
+        """
+        if self._stop.is_set():
+            return
+        scope = set(self._broadcast_scope())
+        if not scope:
+            return
+        table = await asyncio.get_running_loop().run_in_executor(
+            None, arp_mod.read_system_arp_table)
+        rescued = 0
+        for ip, mac in table.items():
+            if ip not in scope:
+                continue
+            record = self.hosts.get(ip)
+            if record is None or record.is_self:
+                continue
+            mac = mac.lower()
+            if mac in record.macs:
+                # 已有这个 MAC，但可能之前被判离线（ICMP 不通）
+                if record.status in ("offline", "pending"):
+                    record.status = "online"
+                    record.note = record.note or "ARP 有应答，ICMP 无响应（禁 ping 或丢包）"
+                    rescued += 1
+                continue
+            if record.status in ("offline", "pending"):
+                # ARP 有应答说明设备活着，改判在线
+                record.status = "online"
+                record.macs = [mac]
+                record.vendor = vendor_for(mac)
+                record.methods.append("arp缓存")
+                record.note = "ARP 有应答，ICMP 无响应（禁 ping 或丢包）"
+                rescued += 1
+            elif not record.macs:
+                record.macs = [mac]
+                record.vendor = vendor_for(mac)
+                record.methods.append("arp缓存")
+        if rescued:
+            self.notes.append(
+                f"有 {rescued} 台设备只有 ARP 应答、ICMP 无响应（禁 ping 或丢包），已按在线计入")
+
+    async def _phase_conflict_l2less(self) -> None:
+        """没有 Npcap 时的轻量冲突探测：对在线地址做多轮 SendARP。
+
+        ARP 广播能一次听到所有应答，从而直接判冲突；没有二层能力时只能退一步：
+        对每台在线设备重复单播查询，若不同轮次返回不同 MAC，说明这个 IP 上有
+        多台设备在应答。相比广播弱一些（可能漏判同时应答的场景），但能抓到
+        「两台设备抢同一 IP 且轮流响应」这种最常见的冲突。
+        """
+        if self._stop.is_set() or not self.options.detect_conflict:
+            return
+        if arp_mod.scapy_ready():
+            return  # 有二层能力时由 ARP 广播负责，不必重复查询
+        if not arp_mod.IS_WINDOWS:
+            return  # 非 Windows 走 scapy 原生 socket，不会落到这里
+        scope = set(self._broadcast_scope())
+        alive = [
+            ip for ip in self.ips
+            if ip in scope and not self.hosts[ip].is_self
+            and self.hosts[ip].status in ("online", "conflict")
+        ]
+        if not alive:
+            return
+        if len(alive) > 512:
+            self.notes.append(
+                f"在线设备 {len(alive)} 台过多，跳过降级冲突探测（上限 512 台）")
+            return
+
+        self.phase = f"降级冲突探测（{len(alive)} 台，多轮 SendARP）"
+        loop = asyncio.get_running_loop()
+        seen: Dict[str, set] = {}
+        for round_no in range(3):
+            if self._stop.is_set():
+                return
+            macs = await loop.run_in_executor(None, arp_mod.fetch_macs, alive)
+            for ip, mac in macs.items():
+                if ip in self.hosts:
+                    seen.setdefault(ip, set()).add(mac.lower())
+            if round_no < 2:
+                await asyncio.sleep(0.35)
+
+        if not seen:
+            self.notes.append("SendARP 未取到任何 MAC，冲突检测不可用")
+            return
+
+        conflicts = {ip: sorted(v) for ip, v in seen.items() if len(v) > 1}
+        for ip, macs in conflicts.items():
+            record = self.hosts[ip]
+            merged = sorted(set(record.macs) | set(macs))
+            record.macs = merged
+            record.status = "conflict"
+            record.note = f"同一 IP 出现 {len(merged)} 个 MAC（多轮 SendARP 发现）"
+            if "SendARP" not in record.methods:
+                record.methods.append("SendARP")
+        for ip, macs in seen.items():
+            record = self.hosts[ip]
+            if not record.macs and len(macs) == 1:
+                mac = next(iter(macs))
+                record.macs = [mac]
+                record.vendor = vendor_for(mac)
+                record.methods.append("SendARP")
+        if conflicts:
+            self.notes.append(
+                f"降级模式下发现 {len(conflicts)} 个 IP 存在多 MAC 应答，已标记为冲突")
 
     async def _phase_mac_fill(self) -> None:
         if self._stop.is_set():
@@ -550,6 +664,8 @@ class ScanJob:
             if self._stop.is_set():
                 self.state = "cancelled"
                 return
+            await self._phase_arp_cache_refresh()
+            await self._phase_conflict_l2less()
             await self._phase_mac_fill()
             await self._phase_hostname()
             if not self._stop.is_set():

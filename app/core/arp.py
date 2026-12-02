@@ -12,6 +12,7 @@ from __future__ import annotations
 import ctypes
 import ipaddress
 import logging
+import os
 import socket
 import struct
 import sys
@@ -48,9 +49,10 @@ if SCAPY_OK:
         if IS_WINDOWS:
             if not getattr(conf, "use_pcap", False):
                 L2_ERROR = (
-                    "未检测到 Npcap / WinPcap 二层驱动。请安装 Npcap 并勾选"
-                    "「WinPcap API 兼容模式」，然后以管理员身份运行；"
-                    "否则 MAC 只能由 SendARP 补全，IP 冲突检测不可用"
+                    "未检测到 Npcap / WinPcap 二层驱动：已在降级模式下运行"
+                    "（ICMP + 系统 ARP 缓存 + 多轮 SendARP）。"
+                    "安装 Npcap 并勾选「WinPcap API 兼容模式」可恢复广播级冲突检测，"
+                    "下载地址 https://npcap.com/#download"
                 )
             elif not getattr(conf, "L2socket", None):
                 L2_ERROR = (
@@ -69,6 +71,11 @@ if SCAPY_OK:
 
 if SCAPY_OK and not L2_READY and not SCAPY_ERROR:
     SCAPY_ERROR = L2_ERROR
+
+# 调试/测试用：强制按「没有 Npcap」的降级路径运行，验证无二层能力时的发现效果
+if os.environ.get("NETPING_FORCE_NO_L2") == "1":
+    L2_READY = False
+    L2_ERROR = "NETPING_FORCE_NO_L2=1，已强制关闭二层能力（模拟未安装 Npcap）"
 
 
 @dataclass

@@ -171,6 +171,32 @@ button, input, select, textarea { font-family: inherit; }
 .topbar-right { display: flex; align-items: center; gap: 12px; flex: none; }
 .caps { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 
+/* 系统能力提示条：Npcap 缺失等情况下的常驻说明，可手动关闭 */
+.sys-hint {
+  display: flex; gap: 12px; align-items: flex-start;
+  margin: 0 0 14px; padding: 14px 16px;
+  background: var(--warn-bg); border: 1px solid #f3d9a4;
+  border-left: 4px solid var(--warn); border-radius: 10px;
+  color: var(--text);
+}
+.sys-hint[hidden] { display: none; }
+.sys-hint-mark {
+  flex: none; width: 22px; height: 22px; border-radius: 50%;
+  background: var(--warn); color: #fff; font-size: 14px; font-weight: 700;
+  display: flex; align-items: center; justify-content: center; margin-top: 1px;
+}
+.sys-hint-body { flex: 1; min-width: 0; }
+.sys-hint-body b { display: block; margin-bottom: 4px; color: var(--warn); font-size: 14px; }
+.sys-hint-body p { margin: 4px 0; font-size: 13px; line-height: 1.65; color: var(--muted); }
+.sys-hint-body p b { display: inline; color: var(--text); }
+.sys-hint-body a { color: var(--primary); font-weight: 600; text-decoration: none; }
+.sys-hint-body a:hover { text-decoration: underline; }
+.sys-hint-close {
+  flex: none; background: transparent; border: 0; cursor: pointer;
+  color: var(--faint); font-size: 20px; line-height: 1; padding: 0 4px;
+}
+.sys-hint-close:hover { color: var(--text); }
+
 .badge {
   font-size: 11px;
   line-height: 1.5;

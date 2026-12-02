@@ -44,6 +44,24 @@
   </div>
 </header>
 
+<div class="sys-hint" id="npcapHint" hidden>
+  <span class="sys-hint-mark" aria-hidden="true">!</span>
+  <div class="sys-hint-body">
+    <b>未检测到 Npcap · 冲突检测已降级</b>
+    <p>
+      已自动改用「ICMP + 系统 ARP 缓存 + 多轮 SendARP」三条通道，
+      <b>设备发现与 MAC / 厂商识别不受影响</b>；
+      只有「同一 IP 上多台设备同时应答」的冲突可能漏判。
+    </p>
+    <p>
+      装上 Npcap 并重启本程序即可恢复广播级冲突检测：
+      <a href="https://npcap.com/#download" target="_blank" rel="noopener">下载 Npcap</a>
+      （安装时勾选 <b>WinPcap API 兼容模式</b>，装完无需重启系统）
+    </p>
+  </div>
+  <button class="sys-hint-close" id="npcapHintClose" type="button" aria-label="关闭提示" title="关闭提示">×</button>
+</div>
+
 <nav class="mode-bar" aria-label="功能切换">
   <button type="button" class="mode active" data-mode="scan">快速扫描</button>
   <button type="button" class="mode" data-mode="longping">长 Ping · 质量测试</button>

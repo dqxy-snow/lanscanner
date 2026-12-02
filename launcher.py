@@ -1,12 +1,13 @@
 """LanScanner 启动器（菜单版打包入口）。
 
-双击 exe 显示菜单：1 启动服务 / 2 修改地址端口 / 3 退出。
+双击 exe 显示菜单：1 启动服务 / 2 修改地址端口 / 3 退出 / 4 安装或修复 Npcap。
 选启动时读取 netping.conf 注入环境变量，再启动服务，确保用最新配置。
 替代旧版直接启动服务的 run.py 入口。
 """
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -133,6 +134,108 @@ def _npcap_ready() -> bool:
         return True
 
 
+def _http_get(url: str, timeout: int = 25) -> bytes:
+    """带代理回退的 HTTP 下载：先按系统代理，失败后直连。"""
+    import urllib.error
+    import urllib.request
+
+    headers = {"User-Agent": "LanScanner/1.1 (+https://github.com/dqxy-snow/lanscanner)"}
+    last_exc = None
+    for opener in (
+        urllib.request.build_opener(),
+        urllib.request.build_opener(urllib.request.ProxyHandler({})),
+    ):
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with opener.open(req, timeout=timeout) as resp:
+                return resp.read()
+        except Exception as exc:  # 代理坏掉时换直连再试一次
+            last_exc = exc
+    raise last_exc  # type: ignore[misc]
+
+
+def latest_npcap_url() -> tuple[Optional[str], Optional[str]]:
+    """从官网首页解析当前最新的 Npcap 安装包地址。
+
+    返回 (下载地址, 版本号)。官网下载页是静态 HTML，链接形如
+    https://npcap.com/dist/npcap-1.90.exe，直接抓页面比写死版本号可靠。
+    """
+    try:
+        html = _http_get("https://npcap.com/", timeout=20).decode("utf-8", "ignore")
+    except Exception:
+        return None, None
+    versions = re.findall(r"npcap-(\d+\.\d+(?:\.\d+)?)\.exe", html)
+    if not versions:
+        return None, None
+
+    def key(v: str) -> tuple:
+        return tuple(int(x) for x in v.split("."))
+
+    best = max(set(versions), key=key)
+    return f"https://npcap.com/dist/npcap-{best}.exe", best
+
+
+def _download_file(url: str, dest: Path) -> bool:
+    """分块下载并显示进度；校验是否为 PE 文件。"""
+    import urllib.request
+
+    print(f"  正在下载: {url}")
+    tmp = dest.with_suffix(".part")
+    try:
+        headers = {"User-Agent": "LanScanner/1.1"}
+        last_percent = -1
+        for opener in (
+            urllib.request.build_opener(),
+            urllib.request.build_opener(urllib.request.ProxyHandler({})),
+        ):
+            try:
+                req = urllib.request.Request(url, headers=headers)
+                with opener.open(req, timeout=30) as resp, open(tmp, "wb") as fh:
+                    total = int(resp.headers.get("Content-Length") or 0)
+                    done = 0
+                    while True:
+                        chunk = resp.read(64 * 1024)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        done += len(chunk)
+                        if total:
+                            percent = done * 100 // total
+                            if percent >= last_percent + 10:
+                                last_percent = percent
+                                print(f"    {percent}%  ({done // 1024} KB / {total // 1024} KB)")
+                break
+            except Exception as exc:
+                print(f"    下载失败({type(exc).__name__})，尝试直连重试...")
+                last_percent = -1
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+        else:
+            return False
+
+        if not tmp.exists() or tmp.stat().st_size < 400 * 1024:
+            print("    下载内容过小，可能失败")
+            return False
+        with open(tmp, "rb") as fh:
+            if fh.read(2) != b"MZ":
+                print("    下载内容不是可执行文件，可能被网络劫持")
+                return False
+        if dest.exists():
+            dest.unlink()
+        tmp.rename(dest)
+        print(f"  已保存: {dest}")
+        return True
+    except Exception as exc:
+        print(f"  下载出错: {type(exc).__name__}: {exc}")
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return False
+
+
 def _run_npcap_installer(installer: Path) -> bool:
     """启动官方安装程序（GUI），等待用户完成。"""
     print()
@@ -176,7 +279,7 @@ def _npcap_check_flow(manual: bool = False) -> bool:
 
     installer = find_npcap_installer()
     if installer:
-        print(f"  发现安装包: {installer}")
+        print(f"  发现本地安装包: {installer.name}")
         answer = input("  现在安装 Npcap? (回车=是, n=跳过): ").strip().lower()
         if answer not in ("n", "no", "否"):
             if _run_npcap_installer(installer):
@@ -184,11 +287,32 @@ def _npcap_check_flow(manual: bool = False) -> bool:
                 return True
         return False
 
-    print("  未在程序目录找到 npcap 安装包。")
-    print("  下载地址: https://npcap.com/#download")
-    print(f"  下载后放到: {_app_dir()}")
-    print("  重新打开本程序即可检测并安装。")
-    input("  按回车继续（降级模式）...")
+    # 本地没有安装包：直接自动下载，省掉「去官网找链接、下载、再拷回来」这一圈
+    print("  本地未找到 Npcap 安装包。")
+    answer = input("  从官网自动下载并安装? (回车=是, n=跳过继续降级运行): ").strip().lower()
+    if answer in ("n", "no", "否"):
+        print("  已跳过。降级模式下设备发现与 MAC 识别正常，仅冲突检测能力减弱。")
+        return False
+
+    url, version = latest_npcap_url()
+    if not url:
+        print("  无法获取下载地址（可能未联网或官网改版）。")
+        print("  手动下载: https://npcap.com/#download")
+        print(f"  下载后放到: {_app_dir()}")
+        input("  按回车继续（降级模式）...")
+        return False
+
+    dest = _app_dir() / f"npcap-{version}.exe"
+    if not _download_file(url, dest):
+        print("  自动下载失败。")
+        print("  手动下载: https://npcap.com/#download")
+        print(f"  下载后放到: {_app_dir()}")
+        input("  按回车继续（降级模式）...")
+        return False
+
+    if _run_npcap_installer(dest):
+        input("  按回车退出，然后重新打开本程序以启用完整能力...")
+        return True
     return False
 
 

@@ -204,7 +204,7 @@ async function loadInfo() {
   } else {
     items.push('<span class="badge warn" title="'
       + esc(info.capabilities.scapy_error || 'Npcap / WinPcap 不可用')
-      + '">ARP 降级</span>');
+      + '">冲突检测降级</span>');
   }
   if (info.capabilities.raw_icmp) {
     items.push('<span class="badge ok">ICMP 原生引擎</span>');
@@ -213,6 +213,22 @@ async function loadInfo() {
   }
   items.push('<span class="badge">厂商库 ' + info.capabilities.oui_count + ' 条</span>');
   caps.innerHTML = items.join('');
+
+  // 缺 Npcap 时给一条常驻说明：说清「能用什么、缺什么、怎么补」，避免用户以为工具坏了
+  const hint = $('npcapHint');
+  if (hint) {
+    let closed = false;
+    try { closed = localStorage.getItem('netping_npcap_hint_closed') === '1'; } catch (e) { /* ignore */ }
+    hint.hidden = Boolean(info.capabilities.scapy) || closed;
+    const closeBtn = $('npcapHintClose');
+    if (closeBtn && !closeBtn.dataset.bound) {
+      closeBtn.dataset.bound = '1';
+      closeBtn.addEventListener('click', () => {
+        hint.hidden = true;
+        try { localStorage.setItem('netping_npcap_hint_closed', '1'); } catch (e) { /* ignore */ }
+      });
+    }
+  }
 
   // 只填没有本地保存值的参数，避免刷新后把用户调过的参数恢复成默认值
   const fillDefault = (id, value) => {
