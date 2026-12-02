@@ -14,6 +14,8 @@ const state = {
   size: 100,
   pages: 1,
   total: 0,
+  autoSave: false,
+  savedHistory: false,
 };
 
 const STATUS_TEXT = { online: '在线', offline: '离线', conflict: '冲突' };
@@ -48,6 +50,121 @@ function showError(message) {
   box.textContent = message;
 }
 
+/* ---------------- 轻提示 / 主题 / 模式切换 ---------------- */
+
+function toast(message) {
+  const host = $('toastHost');
+  if (!host || !message) return;
+  const item = document.createElement('div');
+  item.className = 'toast';
+  item.textContent = message;
+  host.appendChild(item);
+  requestAnimationFrame(() => item.classList.add('show'));
+  setTimeout(() => {
+    item.classList.remove('show');
+    setTimeout(() => item.remove(), 220);
+  }, 2600);
+}
+
+function setTheme(theme) {
+  const next = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem('netping_theme', next); } catch (e) { /* ignore */ }
+  const btn = $('btnTheme');
+  if (btn) {
+    btn.setAttribute('aria-label', next === 'dark' ? '切换到浅色主题' : '切换到深色主题');
+    btn.title = next === 'dark' ? '切换到浅色主题' : '切换到深色主题';
+  }
+}
+
+function initTheme() {
+  const btn = $('btnTheme');
+  if (!btn) return;
+  setTheme(document.documentElement.dataset.theme || 'light');
+  btn.addEventListener('click', () => {
+    setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+  });
+}
+
+const MODE_TITLES = {
+  scan: '快速扫描',
+  longping: '长 Ping · 质量测试',
+  portcheck: '端口探测',
+  traceroute: '路由追踪',
+  history: '历史对比',
+  patrol: '定时巡检',
+};
+
+function switchMode(mode) {
+  if (!MODE_TITLES[mode]) return;
+  try { localStorage.setItem('netping_mode', mode); } catch (e) { /* ignore */ }
+  document.querySelectorAll('.mode').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.mode === mode);
+  });
+  document.querySelectorAll('main[id^="view-"]').forEach((view) => {
+    view.hidden = view.id !== `view-${mode}`;
+  });
+  document.title = `${MODE_TITLES[mode]} · 局域网扫描工具`;
+
+  if (mode === 'longping' && typeof lpFillDefaults === 'function') lpFillDefaults();
+  if (mode === 'portcheck' && typeof pcFillDefaults === 'function') pcFillDefaults();
+  if (mode === 'traceroute' && typeof trFillDefaults === 'function') trFillDefaults();
+  if (mode === 'history' && typeof histLoad === 'function') histLoad();
+  if (mode === 'patrol' && typeof ptInit === 'function') ptInit();
+}
+
+function setModeBusy(mode, busy) {
+  const btn = document.querySelector(`.mode[data-mode="${mode}"]`);
+  if (btn) btn.classList.toggle('has-job', !!busy);
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (e) {
+    try {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      const ok = document.execCommand('copy');
+      area.remove();
+      return ok;
+    } catch (err) {
+      return false;
+    }
+  }
+}
+
+/* 记录哪些扫描任务已经写过历史快照，防止刷新/重复打开时写入多条 */
+const SAVED_JOBS_KEY = 'netping_saved_jobs';
+
+function savedJobIds() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SAVED_JOBS_KEY) || '[]');
+    return Array.isArray(raw) ? raw : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function historySavedBefore(jobId) {
+  return !!jobId && savedJobIds().includes(jobId);
+}
+
+function markHistorySaved(jobId) {
+  if (!jobId) return;
+  try {
+    const ids = savedJobIds().filter((id) => id !== jobId);
+    ids.push(jobId);
+    while (ids.length > 100) ids.shift();
+    localStorage.setItem(SAVED_JOBS_KEY, JSON.stringify(ids));
+  } catch (e) { /* ignore */ }
+}
+
 /* ---------------- 初始化 ---------------- */
 
 async function loadInfo() {
@@ -72,13 +189,22 @@ async function loadInfo() {
     select.appendChild(option);
   }
 
+  // 恢复上次选择的网卡（必须在选项填充之后）
+  try {
+    const savedNic = localStorage.getItem('netping_field_nicSelect');
+    if (savedNic && Array.from(select.options).some((opt) => opt.value === savedNic)) {
+      select.value = savedNic;
+    }
+  } catch (e) { /* ignore */ }
+
   const caps = $('caps');
   const items = [];
   if (info.capabilities.scapy) {
     items.push('<span class="badge ok">ARP 深度探测就绪</span>');
   } else {
-    items.push('<span class="badge bad" title="' + esc(info.capabilities.scapy_error)
-      + '">ARP 不可用</span>');
+    items.push('<span class="badge warn" title="'
+      + esc(info.capabilities.scapy_error || 'Npcap / WinPcap 不可用')
+      + '">ARP 降级</span>');
   }
   if (info.capabilities.raw_icmp) {
     items.push('<span class="badge ok">ICMP 原生引擎</span>');
@@ -88,9 +214,17 @@ async function loadInfo() {
   items.push('<span class="badge">厂商库 ' + info.capabilities.oui_count + ' 条</span>');
   caps.innerHTML = items.join('');
 
-  $('concurrency').value = info.defaults.concurrency;
-  $('timeout').value = info.defaults.timeout;
-  $('arpRounds').value = info.defaults.arp_rounds;
+  // 只填没有本地保存值的参数，避免刷新后把用户调过的参数恢复成默认值
+  const fillDefault = (id, value) => {
+    try {
+      if (localStorage.getItem('netping_field_' + id) === null) $(id).value = value;
+    } catch (e) {
+      $(id).value = value;
+    }
+  };
+  fillDefault('concurrency', info.defaults.concurrency);
+  fillDefault('timeout', info.defaults.timeout);
+  fillDefault('arpRounds', info.defaults.arp_rounds);
 
   onNicChange();
 }
@@ -180,6 +314,7 @@ function setRunning(running) {
   $('btnScan').disabled = running;
   $('btnCancel').disabled = !running;
   $('btnScan').textContent = running ? '扫描中…' : '开始扫描';
+  setModeBusy('scan', running);
 }
 
 async function startScan() {
@@ -203,7 +338,9 @@ async function startScan() {
   state.polls = 0;
   state.page = 1;
   state.jobId = null;
-  $('tbody').innerHTML = '<tr class="empty"><td colspan="8">正在准备扫描…</td></tr>';
+  state.autoSave = true;
+  state.savedHistory = false;
+  $('tbody').innerHTML = '<tr class="empty"><td colspan="9">正在准备扫描…</td></tr>';
   $('btnExport').disabled = true;
 
   try {
@@ -219,7 +356,7 @@ async function startScan() {
   } catch (err) {
     setRunning(false);
     showError(err.message);
-    $('tbody').innerHTML = '<tr class="empty"><td colspan="8">扫描未能启动</td></tr>';
+    $('tbody').innerHTML = '<tr class="empty"><td colspan="9">扫描未能启动</td></tr>';
   }
 }
 
@@ -245,19 +382,34 @@ async function tick() {
       setRunning(false);
       $('btnExport').disabled = false;
       loadHosts();
-      if (!state.savedHistory) {
+      // 只保存本次会话真正跑完的扫描；查看历史任务（?job=）不重复写快照
+      if (snap.state === 'done' && state.autoSave
+          && !state.savedHistory && !historySavedBefore(state.jobId)) {
         state.savedHistory = true;
         api('/api/history', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ job_id: state.jobId }),
-        }).catch(() => {});
+        }).then(() => markHistorySaved(state.jobId)).catch(() => {
+          state.savedHistory = false;
+        });
       }
     }
   } catch (err) {
     setRunning(false);
     showError('获取进度失败：' + err.message);
   }
+}
+
+function renderUsageBar(counts) {
+  const total = counts.total || 0;
+  const online = counts.online || 0;
+  const conflict = counts.conflict || 0;
+  const onlineOnly = Math.max(0, online - conflict);
+  const pct = (value) => (total ? (value / total) * 100 : 0);
+  $('usageOnline').style.width = `${pct(onlineOnly)}%`;
+  $('usageConflict').style.width = `${pct(conflict)}%`;
+  $('usageBar').title = `在线 ${onlineOnly} · 冲突 ${conflict} · 离线 ${Math.max(0, total - online)} / 共 ${total}`;
 }
 
 function renderProgress(snap) {
@@ -277,6 +429,7 @@ function renderProgress(snap) {
   $('statOffline').textContent = counts.offline || 0;
   $('statConflict').textContent = counts.conflict || 0;
   $('statUsage').textContent = `${counts.usage || 0}%`;
+  renderUsageBar(counts);
 
   const notes = snap.notes || [];
   const box = $('notes');
@@ -361,6 +514,7 @@ async function cancelScan() {
 
 async function loadHosts() {
   if (!state.jobId) return;
+  state.size = Number($('pageSize').value) || state.size || 100;
   const params = new URLSearchParams({
     status: state.status,
     keyword: state.keyword,
@@ -378,7 +532,7 @@ async function loadHosts() {
     renderRows(data.rows);
     renderPager(data);
   } catch (err) {
-    $('tbody').innerHTML = '<tr class="empty"><td colspan="8">'
+    $('tbody').innerHTML = '<tr class="empty"><td colspan="9">'
       + esc('加载结果失败：' + err.message) + '</td></tr>';
   }
 }
@@ -386,7 +540,7 @@ async function loadHosts() {
 function renderRows(rows) {
   const body = $('tbody');
   if (!rows || !rows.length) {
-    body.innerHTML = '<tr class="empty"><td colspan="8">没有符合条件的记录</td></tr>';
+    body.innerHTML = '<tr class="empty"><td colspan="9">没有符合条件的记录</td></tr>';
     return;
   }
 
@@ -400,6 +554,7 @@ function renderRows(rows) {
     const macTitle = row.macs && row.macs.length ? ` title="${esc(row.macs.join(' / '))}"` : '';
     const latency = row.latency === null || row.latency === undefined
       ? '—' : `${row.latency} ms`;
+    const mac = (row.macs && row.macs.length ? row.macs.join(' ') : row.mac) || '';
 
     return `<tr class="${conflict ? 'conflict-row' : ''}">
       <td class="ip">${esc(row.ip)}${marks}</td>
@@ -410,8 +565,54 @@ function renderRows(rows) {
       <td class="hostname">${esc(row.hostname || '—')}</td>
       <td class="method">${esc((row.methods || []).join('+') || '—')}</td>
       <td class="note" title="${esc(row.note)}">${esc(row.note || '')}</td>
+      <td class="ops"><div class="ops-btns">
+        <button type="button" class="op-btn" data-op="lp" data-ip="${esc(row.ip)}"
+                title="对该地址做长 Ping">Ping</button>
+        <button type="button" class="op-btn" data-op="pc" data-ip="${esc(row.ip)}"
+                title="探测该地址的端口">端口</button>
+        <button type="button" class="op-btn" data-op="tr" data-ip="${esc(row.ip)}"
+                title="追踪到该地址的路由">路由</button>
+        <button type="button" class="op-btn" data-op="copy" data-ip="${esc(row.ip)}"
+                data-mac="${esc(mac)}" title="复制 IP 和 MAC">复制</button>
+      </div></td>
     </tr>`;
   }).join('');
+}
+
+/* 扫描结果行内快捷操作：把目标带到对应功能页，不自动开跑 */
+function handleRowAction(event) {
+  const btn = event.target.closest('.op-btn');
+  if (!btn) return;
+  const ip = btn.dataset.ip || '';
+  const mac = btn.dataset.mac || '';
+  if (!ip) return;
+
+  if (btn.dataset.op === 'lp') {
+    $('lpTargets').value = ip;
+    if (typeof lpUpdateHint === 'function') lpUpdateHint();
+    switchMode('longping');
+    $('lpTargets').focus();
+    toast(`已填入长 Ping 目标 ${ip}，点击「开始长 Ping」`);
+  } else if (btn.dataset.op === 'pc') {
+    $('pcHost').value = ip;
+    if (!$('pcPorts').value.trim()) {
+      $('pcPorts').value = '22,80,443,3389,8080';
+    }
+    if (typeof pcSetMode === 'function') pcSetMode('single');
+    switchMode('portcheck');
+    $('pcHost').focus();
+    toast(`已填入端口探测目标 ${ip}，点击「开始探测」`);
+  } else if (btn.dataset.op === 'tr') {
+    $('trTarget').value = ip;
+    switchMode('traceroute');
+    $('trTarget').focus();
+    toast(`已填入路由追踪目标 ${ip}，点击「开始追踪」`);
+  } else if (btn.dataset.op === 'copy') {
+    const text = mac ? `${ip}  ${mac}` : ip;
+    copyText(text).then((ok) => {
+      toast(ok ? `已复制：${text}` : '复制失败，请手动选择文本');
+    });
+  }
 }
 
 function renderPager(data) {
@@ -430,10 +631,17 @@ function exportCsv() {
 /* ---------------- 事件绑定 ---------------- */
 
 function bind() {
+  initTheme();
+
   $('btnScan').addEventListener('click', startScan);
   $('btnCancel').addEventListener('click', cancelScan);
   $('btnExport').addEventListener('click', exportCsv);
   $('nicSelect').addEventListener('change', onNicChange);
+  $('tbody').addEventListener('click', handleRowAction);
+
+  $('targets').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') startScan();
+  });
 
   $('btnMore').addEventListener('click', () => {
     const box = $('advanced');
@@ -469,7 +677,7 @@ function bind() {
   $('tabs').addEventListener('click', (event) => {
     const tab = event.target.closest('.tab');
     if (!tab) return;
-    document.querySelectorAll('.tab').forEach((el) => el.classList.remove('active'));
+    $('tabs').querySelectorAll('.tab').forEach((el) => el.classList.remove('active'));
     tab.classList.add('active');
     state.status = tab.dataset.status;
     state.page = 1;
@@ -484,6 +692,24 @@ function bind() {
       state.page = 1;
       loadHosts();
     }, 300);
+  });
+  $('search').addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      $('search').value = '';
+      state.keyword = '';
+      state.page = 1;
+      loadHosts();
+    }
+  });
+
+  // 「/」快速定位搜索框（不在输入状态时）
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return;
+    const tag = (document.activeElement && document.activeElement.tagName) || '';
+    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag)) return;
+    if (document.querySelector('main:not([hidden])') !== $('view-scan')) return;
+    event.preventDefault();
+    $('search').focus();
   });
 
   $('btnPrev').addEventListener('click', () => {
@@ -502,20 +728,15 @@ function bind() {
 bind();
 loadInfo()
   .then(() => {
-    // 网卡下拉是异步填充的，这里在选项就绪后补一次恢复
-    try {
-      const savedNic = localStorage.getItem('netping_field_nicSelect');
-      if (savedNic && $('nicSelect')) {
-        const exists = Array.from($('nicSelect').options)
-          .some((opt) => opt.value === savedNic);
-        if (exists) $('nicSelect').value = savedNic;
-      }
-    } catch (e) { /* ignore */ }
     const preset = new URLSearchParams(location.search).get('job');
     if (preset) {
       state.jobId = preset;
       state.polls = 0;
+      state.autoSave = false;
       $('btnExport').disabled = false;
+      api(`/api/scan/${preset}`)
+        .then((snap) => { if (snap.targets) $('targets').value = snap.targets; })
+        .catch(() => {});
       tick();
       return;
     }
@@ -526,6 +747,7 @@ loadInfo()
       if (!live) return;
       state.jobId = live.id;
       state.polls = 0;
+      state.autoSave = true;
       setRunning(true);
       $('btnExport').disabled = false;
       if (live.targets) $('targets').value = live.targets;
@@ -571,3 +793,13 @@ loadInfo()
     }, true);
   });
 })();
+
+/* 刷新后停留在上次的功能页。等所有脚本都加载完再切，保证历史/巡检页能初始化。 */
+document.addEventListener('DOMContentLoaded', () => {
+  // 带 ?job= / ?lp= 的分享链接优先，不被上次的标签页覆盖
+  const params = new URLSearchParams(location.search);
+  if (params.get('job') || params.get('lp')) return;
+  let saved = null;
+  try { saved = localStorage.getItem('netping_mode'); } catch (e) { /* ignore */ }
+  if (saved && MODE_TITLES[saved]) switchMode(saved);
+});

@@ -7,15 +7,22 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 from pathlib import Path
+from typing import Optional
+
+
+def _app_dir() -> Path:
+    """程序所在目录：打包模式是 exe 旁边，源码模式是项目根。"""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
 
 
 def _conf_path() -> Path:
     """netping.conf 位置：打包模式在 exe 旁边，源码模式在项目根。"""
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent / "netping.conf"
-    return Path(__file__).resolve().parent.parent / "netping.conf"
+    return _app_dir() / "netping.conf"
 
 
 def _read_conf() -> tuple[str, str]:
@@ -93,7 +100,101 @@ def _start_service() -> None:
     main()
 
 
+def find_npcap_installer(base_dir: Optional[Path] = None) -> Optional[Path]:
+    """在同目录或 tools/ 下找官方 Npcap 安装包（不匹配卸载程序）。"""
+    base = base_dir or _app_dir()
+    candidates = []
+    for folder in (base, base / "tools"):
+        if not folder.is_dir():
+            continue
+        try:
+            for item in folder.iterdir():
+                name = item.name.lower()
+                if (item.is_file() and name.startswith("npcap")
+                        and name.endswith(".exe")
+                        and "uninstall" not in name):
+                    candidates.append(item)
+        except OSError:
+            continue
+    if not candidates:
+        return None
+    candidates.sort(key=lambda path: path.name.lower(), reverse=True)
+    return candidates[0]
+
+
+def _npcap_ready() -> bool:
+    """检查 Npcap 二层能力；检查本身失败时不阻塞启动。"""
+    if sys.platform != "win32":
+        return True
+    try:
+        from app.core import arp
+        return bool(arp.scapy_ready())
+    except Exception:
+        return True
+
+
+def _run_npcap_installer(installer: Path) -> bool:
+    """启动官方安装程序（GUI），等待用户完成。"""
+    print()
+    print(f"  安装包: {installer}")
+    print("  将启动官方安装程序，请勾选 WinPcap API-compatible Mode。")
+    try:
+        proc = subprocess.Popen(
+            [str(installer), "/winpcap_mode=yes"],
+            cwd=str(installer.parent),
+        )
+    except Exception as exc:
+        print(f"  启动安装程序失败: {exc}")
+        return False
+    code = proc.wait()
+    print()
+    if code == 0:
+        print("  Npcap 安装程序已结束。")
+        print("  请重新打开本程序；若仍提示未检测到，请重启电脑后再试。")
+        return True
+    print(f"  安装程序退出码 {code}，可能已取消或安装失败。")
+    return False
+
+
+def _npcap_check_flow(manual: bool = False) -> bool:
+    """检测并引导安装 Npcap。返回 True 表示需要退出并重新打开程序。"""
+    if sys.platform != "win32":
+        return False
+    ready = _npcap_ready()
+    if ready and not manual:
+        return False
+
+    print()
+    print("=" * 50)
+    print("  Npcap 检测")
+    print("=" * 50)
+    if ready:
+        print("  当前 Npcap 二层能力正常；继续可用于修复安装。")
+    else:
+        print("  未检测到可用的 Npcap 二层驱动。")
+        print("  IP 冲突检测和禁 ping 设备发现会降级，其他功能不受影响。")
+
+    installer = find_npcap_installer()
+    if installer:
+        print(f"  发现安装包: {installer}")
+        answer = input("  现在安装 Npcap? (回车=是, n=跳过): ").strip().lower()
+        if answer not in ("n", "no", "否"):
+            if _run_npcap_installer(installer):
+                input("  按回车退出，然后重新打开本程序...")
+                return True
+        return False
+
+    print("  未在程序目录找到 npcap 安装包。")
+    print("  下载地址: https://npcap.com/#download")
+    print(f"  下载后放到: {_app_dir()}")
+    print("  重新打开本程序即可检测并安装。")
+    input("  按回车继续（降级模式）...")
+    return False
+
+
 def _menu() -> None:
+    if _npcap_check_flow():
+        return
     while True:
         print()
         print("=" * 50)
@@ -103,6 +204,7 @@ def _menu() -> None:
         print("  1) 启动服务 (默认, 直接回车)")
         print("  2) 修改访问地址 / 端口")
         print("  3) 退出")
+        print("  4) 安装 / 修复 Npcap")
         print()
         choice = input("请选择 [1]: ").strip() or "1"
         if choice == "1":
@@ -114,6 +216,9 @@ def _menu() -> None:
                 break
         elif choice == "3":
             break
+        elif choice == "4":
+            if _npcap_check_flow(manual=True):
+                return
         else:
             print()
             print("  无效选择")

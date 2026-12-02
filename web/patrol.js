@@ -15,6 +15,7 @@ function ptError(message) {
 function ptSetRunning(running) {
   if ($('ptStart')) $('ptStart').disabled = running;
   if ($('ptStop')) $('ptStop').disabled = !running;
+  setModeBusy('patrol', running);
 }
 
 function ptRenderAlerts(items) {
@@ -80,6 +81,7 @@ async function ptStart() {
       }),
     });
     await api('/api/patrol/start', { method: 'POST' });
+    toast('定时巡检已启动');
     ptLoadStatus();
   } catch (err) {
     ptSetRunning(false);
@@ -91,6 +93,7 @@ async function ptStop() {
   try {
     await api('/api/patrol/stop', { method: 'POST' });
     clearTimeout(ptTimer);
+    toast('定时巡检已停止');
     ptLoadStatus();
   } catch (err) {
     ptError(err.message);

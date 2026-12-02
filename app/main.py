@@ -22,7 +22,7 @@ from .api.traceroute import router as traceroute_router
 from .config import settings
 
 APP_NAME = "局域网扫描与 IP 冲突检测工具"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.2"
 
 
 def _web_dir() -> Path:

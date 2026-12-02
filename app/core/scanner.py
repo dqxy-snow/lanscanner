@@ -193,8 +193,8 @@ class ScanJob:
             return
         if not arp_mod.scapy_ready():
             self.notes.append(
-                f"ARP 深度探测不可用（{arp_mod.SCAPY_ERROR or '缺少 scapy/Npcap'}），"
-                "已降级为 ICMP 探测，无法判定 IP 冲突")
+                f"ARP 深度探测不可用：{arp_mod.SCAPY_ERROR or '缺少 scapy/Npcap'}。"
+                "已降级为 ICMP 探测；MAC 改由 SendARP 补全，冲突检测可能不完整")
             return
         if not scope:
             self.notes.append("本次目标不在本机广播域内，跳过 ARP 探测（跨网段无法获取 MAC）")
@@ -223,7 +223,7 @@ class ScanJob:
             None,
             lambda: arp_mod.arp_sweep(
                 iface, scope[0], scope[-1], rounds=rounds,
-                interval=0.2, settle=0.5,
+                interval=0.2, settle=0.5, targets=scope,
             ),
         )
         self.arp_duration = round(time.perf_counter() - started, 2)
@@ -287,7 +287,7 @@ class ScanJob:
                                on_result=on_result, stop=self._stop)
         finally:
             engine.close()
-        self.scanned = len(self.ips)
+        self.scanned = counter["done"]
         self.icmp_duration = round(time.perf_counter() - started, 2)
 
     async def _phase_ping_fallback(self) -> None:

@@ -6,6 +6,7 @@ let pcResults = [];
 let pcStatus = 'all';
 let pcMode = 'single';
 let pcJobTimer = null;
+let pcLastMatrix = null;
 
 const PC_STATE_LABEL = {
   open: '开放', closed: '关闭', timeout: '超时', dns_error: '域名错误', error: '失败',
@@ -130,6 +131,8 @@ function pcSetRunning(running) {
     $('pcStart').disabled = running;
     $('pcStart').textContent = running ? '探测中…' : '开始探测';
   }
+  setModeBusy('portcheck', running);
+  if (running && $('pmExport')) $('pmExport').disabled = true;
 }
 
 function pcRenderSummary(data) {
@@ -184,20 +187,54 @@ function pmRender(data) {
     wrap.innerHTML = '<div class="empty-tip">暂无数据</div>';
     return;
   }
+  pcLastMatrix = data;
+  if ($('pmExport')) $('pmExport').disabled = data.state === 'running';
   let html = '<table class="matrix"><thead><tr><th class="corner">IP / 端口</th>';
-  for (const p of cols) html += `<th>${p}</th>`;
+  for (const p of cols) {
+    const svc = pcServiceOf(p);
+    html += `<th>${p}${svc ? `<small>${esc(svc)}</small>` : ''}</th>`;
+  }
   html += '</tr></thead><tbody>';
   for (const row of rows) {
     html += `<tr><td class="row-host">${esc(row.host)}</td>`;
     for (const p of cols) {
       const st = row.cells[String(p)];
       if (st == null) { html += '<td class="cell cell-na">-</td>'; continue; }
-      html += `<td class="cell ${PM_STATE_CLASS[st] || ''}" title="${st}">${PM_STATE_CHAR[st] || '?'}</td>`;
+      const label = PC_STATE_LABEL[st] || st;
+      html += `<td class="cell ${PM_STATE_CLASS[st] || ''}" title="${esc(`${row.host}:${p} ${label}`)}">${PM_STATE_CHAR[st] || '?'}</td>`;
     }
     html += '</tr>';
   }
   html += '</tbody></table>';
   wrap.innerHTML = html;
+}
+
+function csvCell(value) {
+  const text = value === null || value === undefined ? '' : String(value);
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+function pmExportCsv() {
+  const data = pcLastMatrix;
+  if (!data || !data.columns || !data.matrix) return;
+  const cols = data.columns;
+  const lines = ['主机,' + cols.map((p) => {
+    const svc = pcServiceOf(p);
+    return svc ? `${p} ${svc}` : String(p);
+  }).join(',')];
+  for (const row of data.matrix) {
+    const cells = cols.map((p) => PC_STATE_LABEL[row.cells[String(p)]] || '');
+    lines.push([row.host, ...cells].map(csvCell).join(','));
+  }
+  const blob = new Blob(['﻿' + lines.join('\r\n')],
+    { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '');
+  link.href = url;
+  link.download = `端口矩阵_${stamp}.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
 }
 
 async function pcPollSingle(id) {
@@ -278,7 +315,7 @@ async function pcStart() {
     document.querySelectorAll('[data-pcstatus]').forEach((b) => {
       b.classList.toggle('active', b.dataset.pcstatus === 'all');
     });
-    $('pcTbody').innerHTML = '<tr class="empty"><td colspan="4">正在探测…</td></tr>';
+    $('pcTbody').innerHTML = '<tr class="empty"><td colspan="5">正在探测…</td></tr>';
     $('pcPhase').textContent = '探测中…';
     $('pcProgressFill').style.width = '0%';
     $('pcExport').disabled = true;
@@ -293,7 +330,7 @@ async function pcStart() {
     } catch (err) {
       pcSetRunning(false);
       pcShowError(err.message);
-      $('pcTbody').innerHTML = '<tr class="empty"><td colspan="4">探测失败</td></tr>';
+      $('pcTbody').innerHTML = '<tr class="empty"><td colspan="5">探测失败</td></tr>';
     }
     return;
   }
@@ -305,6 +342,8 @@ async function pcStart() {
   if (parsed.length > 30) { pcShowError(`端口 ${parsed.length} 个，超过 30 列`); return; }
 
   pcSetRunning(true);
+  pcLastMatrix = null;
+  $('pmExport').disabled = true;
   $('pmPhase').textContent = '探测中…';
   $('pmMeta').textContent = `${hostCount} 台 × ${parsed.length} 端口`;
   $('pmMatrix').innerHTML = '<div class="empty-tip">正在探测…</div>';
@@ -353,6 +392,13 @@ function pcBind() {
   $('pcStart').addEventListener('click', pcStart);
   $('pcPorts').addEventListener('input', pcUpdateHint);
   $('pcExport').addEventListener('click', pcExport);
+  $('pmExport').addEventListener('click', pmExportCsv);
+  $('pcHost').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') pcStart();
+  });
+  $('pcPorts').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') pcStart();
+  });
 
   document.querySelectorAll('[data-pcmode]').forEach((btn) => {
     btn.addEventListener('click', () => pcSetMode(btn.dataset.pcmode));

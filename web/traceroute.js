@@ -3,6 +3,7 @@
 /* 路由追踪面板。job 模式：创建任务后轮询，刷新可续。 */
 
 let trJobTimer = null;
+let trLastData = null;
 
 function trFillDefaults() {
   const el = $('trTarget');
@@ -28,18 +29,45 @@ function trRender(data) {
   if (!list) return;
   if (!hops.length) {
     list.innerHTML = '<div class="empty-tip">目标不可达或没有返回路径</div>';
+    if ($('trCopy')) $('trCopy').disabled = true;
     return;
   }
+  const rtts = hops.map((h) => h.rtt).filter((v) => v !== null && v !== undefined);
+  const maxRtt = rtts.length ? Math.max(...rtts) : 0;
+  // 以 100ms 为默认满格；有更高的跳时按最高值归一化，避免 2ms 的跳也画成满格
+  const scale = Math.max(100, maxRtt);
   list.innerHTML = hops.map((h) => {
     const cls = h.timeout ? 'trace-hop timeout' : 'trace-hop';
     const ipText = h.timeout ? '请求超时' : esc(h.ip);
     const rttText = h.rtt != null ? `${h.rtt} ms` : '—';
+    const width = (!h.timeout && h.rtt != null && scale > 0)
+      ? Math.max(2, Math.min(100, Math.round((h.rtt / scale) * 100))) : 0;
+    const ipAttrs = h.timeout ? ''
+      : ` class="hop-ip" data-ip="${esc(h.ip)}" title="点击复制 ${esc(h.ip)}"`;
     return `<div class="${cls}">
       <span class="hop-no">${h.hop}</span>
-      <span class="hop-ip">${ipText}</span>
+      <span${ipAttrs || ' class="hop-ip"'}>${ipText}</span>
+      <span class="hop-bar"><i style="width:${width}%"></i></span>
       <span class="hop-rtt">${rttText}</span>
     </div>`;
   }).join('');
+  if ($('trCopy')) $('trCopy').disabled = false;
+}
+
+function trResultText(data) {
+  const lines = [`目标 ${data.target || ''}`];
+  for (const h of data.hops || []) {
+    lines.push(`${String(h.hop).padStart(2)}  ${h.timeout ? '请求超时' : h.ip}  ${h.rtt != null ? h.rtt + ' ms' : '—'}`);
+  }
+  return lines.join('\n');
+}
+
+function trCopyResult() {
+  if (trLastData) {
+    copyText(trResultText(trLastData)).then((ok) => {
+      toast(ok ? '路由追踪结果已复制' : '复制失败，请手动选择文本');
+    });
+  }
 }
 
 async function trPoll(id) {
@@ -54,13 +82,16 @@ async function trPoll(id) {
     }
     $('trStart').disabled = false;
     $('trStart').textContent = '开始追踪';
+    setModeBusy('traceroute', false);
     localStorage.removeItem('netping_tr_job');
     if (job.state === 'error') {
       trShowError(job.error || '追踪失败');
       $('trPhase').textContent = '追踪失败';
       $('trList').innerHTML = '<div class="empty-tip">追踪失败</div>';
+      if ($('trCopy')) $('trCopy').disabled = true;
       return;
     }
+    trLastData = job;
     trRender(job);
     $('trPhase').textContent = job.partial ? '追踪完成（部分）' : '追踪完成';
     $('trMeta').textContent = `${job.target} · ${(job.hops || []).length} 跳`;
@@ -69,6 +100,7 @@ async function trPoll(id) {
   } catch (err) {
     $('trStart').disabled = false;
     $('trStart').textContent = '开始追踪';
+    setModeBusy('traceroute', false);
     localStorage.removeItem('netping_tr_job');
     trShowError(err.message);
   }
@@ -83,6 +115,9 @@ async function trStart() {
 
   $('trStart').disabled = true;
   $('trStart').textContent = '追踪中…';
+  setModeBusy('traceroute', true);
+  trLastData = null;
+  $('trCopy').disabled = true;
   $('trPhase').textContent = '追踪中…';
   $('trMeta').textContent = target;
   $('trList').innerHTML = '<div class="empty-tip">正在追踪，可能需要几秒…</div>';
@@ -98,6 +133,7 @@ async function trStart() {
   } catch (err) {
     $('trStart').disabled = false;
     $('trStart').textContent = '开始追踪';
+    setModeBusy('traceroute', false);
     trShowError(err.message);
     $('trPhase').textContent = '追踪失败';
   }
@@ -106,8 +142,16 @@ async function trStart() {
 function trBind() {
   if (!$('trStart')) return;
   $('trStart').addEventListener('click', trStart);
+  $('trCopy').addEventListener('click', trCopyResult);
   $('trTarget').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') trStart();
+  });
+  $('trList').addEventListener('click', (event) => {
+    const hop = event.target.closest('.hop-ip[data-ip]');
+    if (!hop) return;
+    copyText(hop.dataset.ip).then((ok) => {
+      toast(ok ? `已复制 ${hop.dataset.ip}` : '复制失败，请手动选择文本');
+    });
   });
 }
 
@@ -120,6 +164,7 @@ trBind();
   if (saved && saved.id) {
     $('trStart').disabled = true;
     $('trStart').textContent = '追踪中…';
+    setModeBusy('traceroute', true);
     trPoll(saved.id);
     return;
   }
@@ -129,6 +174,7 @@ trBind();
     if (!raw) return;
     const data = JSON.parse(raw);
     if (data && data.hops) {
+      trLastData = data;
       trRender(data);
       $('trPhase').textContent = '上次结果';
       $('trMeta').textContent = `${data.target || ''} · ${data.hops.length} 跳`;

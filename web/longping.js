@@ -10,6 +10,7 @@ const lp = {
   page: 1,
   size: 100,
   pages: 1,
+  lastError: '',
 };
 
 const LP_STATE_TEXT = {
@@ -31,38 +32,22 @@ function fmtNum(value, digits) {
 }
 
 function sparkline(samples) {
-  if (!samples || !samples.length) return '<span style="color:#c3c8d0">—</span>';
+  if (!samples || !samples.length) return '<span class="spark-miss">—</span>';
   const values = samples.filter((v) => v !== null && v !== undefined);
-  if (!values.length) return '<span style="color:#c3c8d0">全超时</span>';
+  if (!values.length) return '<span class="spark-miss">全超时</span>';
   const min = Math.min(...values);
   const max = Math.max(...values);
   const span = max - min || 1;
   return samples.slice(-32).map((v) => {
     if (v === null || v === undefined) {
-      return '<span style="color:#d1d5db">·</span>';
+      return '<span class="spark-miss">·</span>';
     }
     const index = Math.min(7, Math.floor((v - min) / span * 7));
     return SPARK_CHARS[index];
   }).join('');
 }
 
-/* ---------------- 模式切换 ---------------- */
-
-function switchMode(mode) {
-  try { localStorage.setItem('netping_mode', mode); } catch (e) { /* ignore */ }
-  document.querySelectorAll('.mode').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.mode === mode);
-  });
-  ['scan', 'longping', 'portcheck', 'traceroute', 'history', 'patrol'].forEach((m) => {
-    const view = $('view-' + m);
-    if (view) view.hidden = m !== mode;
-  });
-  if (mode === 'longping') lpFillDefaults();
-  if (mode === 'portcheck' && typeof pcFillDefaults === 'function') pcFillDefaults();
-  if (mode === 'traceroute' && typeof trFillDefaults === 'function') trFillDefaults();
-  if (mode === 'history' && typeof histLoad === 'function') histLoad();
-  if (mode === 'patrol' && typeof ptInit === 'function') ptInit();
-}
+/* 模式切换由 app.js 统一提供（switchMode） */
 
 function lpCurrentNic() {
   if (typeof state === 'undefined' || !state.info) return null;
@@ -96,7 +81,8 @@ function lpUpdateHint() {
   }
   const interval = Number($('lpInterval').value) || 1;
   const duration = Number($('lpDuration').value);
-  const perRound = Math.max(1, Math.ceil(count / 128));
+  const concurrency = Math.max(8, Number($('lpConcurrency').value) || 128);
+  const perRound = Math.max(1, Math.ceil(count / concurrency));
   const total = duration ? Math.round(duration / interval) : 0;
   hint.className = 'hint';
   hint.textContent = `共 ${count} 个目标 · 每 ${interval} 秒一轮`
@@ -111,6 +97,7 @@ function lpSetRunning(running) {
   $('lpStart').disabled = running;
   $('lpStop').disabled = !running;
   $('lpStart').textContent = running ? '采集中…' : '开始长 Ping';
+  setModeBusy('longping', running);
 }
 
 function lpShowError(message) {
@@ -193,10 +180,14 @@ function lpRender(snap) {
     ? `${Math.round((snap.progress || 0) * 100)}%`
     : `${snap.elapsed || 0}s`;
 
-  const fill = snap.duration
-    ? `${Math.round((snap.progress || 0) * 100)}%`
-    : (snap.state === 'running' ? '100%' : '0%');
-  $('lpProgressFill').style.width = fill;
+  const fill = $('lpProgressFill');
+  const manual = !snap.duration && ['running', 'pending', 'stopping'].includes(snap.state);
+  fill.classList.toggle('indeterminate', manual);
+  if (!manual) {
+    fill.style.width = snap.duration
+      ? `${Math.round((snap.progress || 0) * 100)}%`
+      : (snap.state === 'done' || snap.state === 'stopped' ? '100%' : '0%');
+  }
 
   const bits = [
     `已用 ${snap.elapsed}s`,
@@ -214,7 +205,11 @@ function lpRender(snap) {
   $('lpLoss').textContent = `${fmtNum(summary.avg_loss, 2)}%`;
   $('lpRtt').textContent = summary.avg_rtt === null || summary.avg_rtt === undefined
     ? '—' : `${fmtNum(summary.avg_rtt, 1)} ms`;
-  $('lpGrade').textContent = summary.grade || '—';
+  $('lpJitter').textContent = summary.avg_jitter === null || summary.avg_jitter === undefined
+    ? '—' : `${fmtNum(summary.avg_jitter, 1)} ms`;
+  const gradeEl = $('lpGrade');
+  gradeEl.textContent = summary.grade || '—';
+  gradeEl.className = summary.level ? `grade ${summary.level}` : '';
 
   const worstBox = $('lpWorst');
   const worst = summary.worst;
@@ -239,6 +234,7 @@ function lpRender(snap) {
 
 async function lpLoadRows() {
   if (!lp.jobId) return;
+  lp.size = Number($('lpSize').value) || lp.size || 100;
   const params = new URLSearchParams({
     sort: lp.sort,
     page: String(lp.page),
@@ -317,6 +313,7 @@ function lpBind() {
   $('lpTargets').addEventListener('input', lpUpdateHint);
   $('lpInterval').addEventListener('change', lpUpdateHint);
   $('lpDuration').addEventListener('change', lpUpdateHint);
+  $('lpConcurrency').addEventListener('input', lpUpdateHint);
 
   $('lpChipGateway').addEventListener('click', () => {
     const nic = lpCurrentNic();
@@ -358,6 +355,11 @@ function lpBind() {
   $('lpNext').addEventListener('click', () => {
     if (lp.page < lp.pages) { lp.page += 1; lpLoadRows(); }
   });
+  $('lpSize').addEventListener('change', (event) => {
+    lp.size = Number(event.target.value) || 100;
+    lp.page = 1;
+    lpLoadRows();
+  });
 }
 
 lpBind();
@@ -388,13 +390,4 @@ lpBind();
     lpLoadRows();
     lpTick();
   }).catch(() => {});
-})();
-
-/* 记住当前标签页，刷新后停留在原页而不是跳回首页 */
-(function restoreMode() {
-  let saved = null;
-  try { saved = localStorage.getItem('netping_mode'); } catch (e) { /* ignore */ }
-  if (saved && ['scan', 'longping', 'portcheck', 'traceroute'].includes(saved)) {
-    switchMode(saved);
-  }
 })();

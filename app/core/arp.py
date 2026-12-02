@@ -37,6 +37,39 @@ try:
 except Exception as exc:  # pragma: no cover
     SCAPY_ERROR = str(exc)
 
+# 光能 import scapy 不代表二层可用：Windows 上还必须有 Npcap/WinPcap
+# （且安装时勾选 WinPcap API 兼容模式），否则 AsyncSniffer/srp 会在扫描时
+# 才抛出「监听器启动超时 / winpcap is not installed」。这里提前判定，
+# 让界面在扫描前就显示「ARP 降级」，并跳过无意义的 5 秒监听等待。
+L2_READY = False
+L2_ERROR = ""
+if SCAPY_OK:
+    try:
+        if IS_WINDOWS:
+            if not getattr(conf, "use_pcap", False):
+                L2_ERROR = (
+                    "未检测到 Npcap / WinPcap 二层驱动。请安装 Npcap 并勾选"
+                    "「WinPcap API 兼容模式」，然后以管理员身份运行；"
+                    "否则 MAC 只能由 SendARP 补全，IP 冲突检测不可用"
+                )
+            elif not getattr(conf, "L2socket", None):
+                L2_ERROR = (
+                    "Npcap 已加载但二层套接字不可用：驱动未启动、"
+                    "权限不足或被安全软件拦截"
+                )
+            else:
+                L2_READY = True
+        else:
+            if getattr(conf, "L2socket", None):
+                L2_READY = True
+            else:
+                L2_ERROR = "二层套接字不可用（需要 root 权限或系统缺少 libpcap）"
+    except Exception as exc:
+        L2_ERROR = f"二层能力检测失败：{type(exc).__name__}: {exc}"
+
+if SCAPY_OK and not L2_READY and not SCAPY_ERROR:
+    SCAPY_ERROR = L2_ERROR
+
 
 @dataclass
 class ArpSweepResult:
@@ -52,7 +85,7 @@ class ArpSweepResult:
 
 
 def scapy_ready() -> bool:
-    return SCAPY_OK
+    return SCAPY_OK and L2_READY
 
 
 def resolve_iface(target_ip: str) -> Optional[str]:
@@ -91,8 +124,12 @@ def arp_sweep(
     settle: float = 0.6,
     batch: int = 512,
     stop: Optional[threading.Event] = None,
+    targets: Optional[List[str]] = None,
 ) -> ArpSweepResult:
-    """对单个广播域内的地址区间做多轮 ARP 探测。
+    """对本机广播域内的地址做多轮 ARP 探测。
+
+    `targets` 显式给出要探测的地址列表时优先使用，避免「目标稀疏但跨度很大」
+    时（例如 /16 里只扫 .5 和 .200.5）把中间几万个地址全部广播一遍。
 
     注意：sendp 不会像 srp 那样自动展开 pdst 范围，必须显式构造包列表，
     否则只会发出一个 pdst 为字符串的畸形包（实测表现为 0 结果、耗时 0 秒）。
@@ -101,7 +138,7 @@ def arp_sweep(
         return ArpSweepResult(engine="unavailable")
 
     end_ip = end_ip or start_ip
-    ips = _ip_range(start_ip, end_ip)
+    ips = list(targets) if targets else _ip_range(start_ip, end_ip)
 
     seen: Dict[str, set] = defaultdict(set)
     guard = threading.Lock()

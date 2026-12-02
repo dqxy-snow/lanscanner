@@ -24,7 +24,11 @@
 | 主机名反查 | NetBIOS（UDP 137）+ mDNS（UDP 5353） |
 | 长 Ping 质量测试 | 对地址/网段持续探测，统计丢包、抖动、延迟分布与连续丢包，给出综合评级 |
 | 端口探测 | 输入 IP + 端口测 TCP 连通性，判断服务是否开放（不需要 root） |
-| 结果导出 | 一键导出 CSV（UTF-8 BOM，Excel/WPS 直接打开不乱码） |
+| 端口矩阵 | 多目标 × 多端口表格化探测，一眼看出哪些设备开了哪些服务 |
+| 路由追踪 | 逐跳显示路径、延迟与请求超时，定位从第几跳开始变慢 |
+| 历史对比 | 每次扫描自动保存快照（SQLite，最近 50 次），对比新增/下线/变化的设备 |
+| 定时巡检 | 按间隔自动扫描，设备上线/下线推送到企业微信、钉钉 Webhook |
+| 结果导出 | 扫描 / 长 Ping / 端口探测 / 端口矩阵 / 历史差异均支持 CSV（UTF-8 BOM，Excel/WPS 不乱码） |
 | 大规模扫描 | 支持到 /16（65534 个地址），分页浏览、实时进度、可随时取消 |
 
 ---
@@ -37,14 +41,28 @@
 
 在 Releases 页面下载 `LanScanner.exe`，拷到目标机器，双击即可（会弹 UAC，选「是」）。
 
-双击后出现菜单：`1) 启动服务（回车）  2) 修改地址/端口  3) 退出`。选 1 启动并自动打开浏览器，选 2 改 IP/端口（改完可立即启动）。
+双击后出现菜单：`1) 启动服务（回车）  2) 修改地址/端口  3) 退出  4) 安装 / 修复 Npcap`。选 1 启动并自动打开浏览器，选 2 改 IP/端口（改完可立即启动）。
 
-- **不需要安装 Python**，也不需要任何依赖，单个文件约 16 MB
+- **不需要安装 Python**，也不需要任何依赖，单个文件约 20 MB
 - 首启动约 3~8 秒（单文件需解压），之后菜单秒出
 - **必须给管理员权限**：ICMP 原始套接字和 Npcap 抓包都要求管理员，普通权限会降级为普通 ping，失去 MAC 识别与冲突检测能力
 - 目标机器若已装 Npcap（装过 Wireshark 的一般都有），ARP 探测与冲突检测才能工作；没装会自动降级并在界面顶部提示
 - 配置写在 exe 旁边的 `netping.conf`，可菜单改也可手编
-- 若杀毒软件报警：exe 用 UPX 压缩过（减小体积），部分杀软会误判加壳，加入白名单即可
+- 若杀毒软件报警：PyInstaller 单文件包容易被部分杀软误判，加入白名单即可（未做 UPX 加壳）
+
+#### Npcap 一键安装（可选，推荐）
+
+Windows 上做 ARP 冲突检测需要 Npcap。工具不内置 Npcap（许可限制），但启动时会自动检测并引导安装：
+
+1. 从 <https://npcap.com> 下载官方 `npcap-1.xx.exe`；
+2. 放到 `LanScanner.exe` 同一目录（或 `tools\` 子目录）；
+3. 双击 `LanScanner.exe`，检测不到 Npcap 时会提示，回车即启动官方安装程序；
+4. 安装时勾选 **WinPcap API-compatible Mode**，装完重新打开工具；
+5. 菜单 `4) 安装 / 修复 Npcap` 可随时手动触发。
+
+同目录没有安装包时，启动会提示下载地址。不装也能用，只是 IP 冲突检测和禁 ping 设备发现会降级。
+
+> **许可提示**：Npcap 免费版不允许随本工具再分发，且有 5 台安装上限；公司多机部署请确认 Npcap OEM 授权。不要把 Npcap 安装包提交到仓库或公开 Release。
 
 ### 方式二：源码启动（本机已有 Python 3.10+）
 
@@ -140,8 +158,12 @@ python install_deps.py --check
    - 超时：默认 1 秒。跨网段或高延迟环境调到 1.5~2。
    - ARP 轮数：默认 3 轮，冲突检测需要多轮比对，降到 1 会失去冲突判定能力。
 4. **开始扫描**：进度条分阶段推进（ARP → ICMP → 补 MAC → 反查主机名）。
-5. **看结果**：顶部统计卡片 + 网关信息条；表格可按「全部/在线/离线/冲突/网关」筛选，支持按 IP、MAC、主机名、厂商搜索。
-6. **导出**：点「导出 CSV」下载完整结果（含离线地址）。
+5. **看结果**：顶部统计卡片 + 网关信息条 + 地址利用率条；表格可按「全部/在线/离线/冲突/网关」筛选，支持按 IP、MAC、主机名、厂商搜索。横向滚动时 IP 列和「操作」列固定，不会看丢。
+6. **行内快捷操作**：每条结果右侧有 `Ping / 端口 / 路由 / 复制`，一键把该 IP 带到长 Ping、端口探测、路由追踪页，或复制 IP+MAC。不会自动开跑，确认参数后再点开始。
+7. **深色模式**：右上角月亮/太阳按钮切换，选择会记住并跟随下次打开；无特殊需要时保持默认浅色即可。
+8. **快捷键**：目标网段输入框按 `Enter` 直接开始扫描；扫描页按 `/` 聚焦搜索框，`Esc` 清空搜索。
+9. **导出**：点「导出 CSV」下载完整结果（含离线地址）。端口矩阵、历史对比页也有各自的 CSV 导出；路由追踪支持一键复制文本结果。
+10. **历史不重复写快照**：通过 `?job=<任务号>` 回看已完成扫描时，只展示结果，不会再次写入历史对比。
 
 ---
 
@@ -295,6 +317,7 @@ python install_deps.py --check
 ```
 网络ping工具/
 ├── LanScanner.exe           # 免安装单文件版（20 MB，双击即用，首选分发方式）
+├── npcap-*.exe              # 可选：官方 Npcap 安装包，放同目录可一键安装（不随仓库分发）
 ├── 启动工具.sh              # Linux 启动（自动检测端口/装依赖/启动，兼容多发行版）
 ├── launcher.py             # PyInstaller 打包入口（菜单版：启动/配置/退出）
 ├── netping.conf             # 配置文件（脚本生成，也可手编，KEY=VALUE）
@@ -305,7 +328,12 @@ python install_deps.py --check
 │   ├── config.py            # 环境变量配置与校验
 │   ├── api/
 │   │   ├── routes.py        # 扫描接口（进度/分页/导出）
-│   │   └── longping.py      # 长 Ping 接口
+│   │   ├── longping.py      # 长 Ping 接口
+│   │   ├── portcheck.py     # 单目标端口探测
+│   │   ├── portmatrix.py    # 多目标端口矩阵
+│   │   ├── traceroute.py    # 路由追踪
+│   │   ├── history.py       # 历史快照与差异
+│   │   └── patrol.py        # 定时巡检与 Webhook 告警
 │   └── core/
 │       ├── netinfo.py       # 网卡、掩码、网关（Windows IP Helper API，零依赖）
 │       ├── icmp.py          # 原生 ICMP 引擎（扫描与长 Ping 共用）
@@ -315,7 +343,9 @@ python install_deps.py --check
 │       ├── oui.py           # MAC 厂商识别
 │       ├── oui_data.py      # IEEE OUI 数据（压缩内嵌，自动生成）
 │       ├── scanner.py       # 扫描编排、统计、分页查询
-│       └── longping.py      # 长 Ping 统计与质量评级
+│       ├── longping.py      # 长 Ping 统计与质量评级
+│       ├── traceroute.py    # tracert / traceroute 解析
+│       └── history.py       # SQLite 快照持久化与差异计算
 ├── web/                     # 前端（原生 JS，无构建步骤）
 └── requirements.txt
 ```
@@ -352,6 +382,17 @@ python -m PyInstaller --noconfirm --onefile --uac-admin --name LanScanner ^
 | GET | `/api/longping/{id}/targets` | 目标明细（sort / page / size） |
 | POST | `/api/longping/{id}/stop` | 停止长 Ping |
 | GET | `/api/longping/{id}/export.csv` | 导出质量报告 |
+| POST | `/api/portcheck` | 单目标端口探测任务 |
+| GET | `/api/portcheck/{id}` | 端口探测进度与结果 |
+| POST | `/api/portmatrix` | 多目标 × 多端口矩阵任务 |
+| GET | `/api/portmatrix/{id}` | 矩阵进度与结果 |
+| POST | `/api/traceroute` | 创建路由追踪任务 |
+| GET | `/api/traceroute/{id}` | 追踪进度与逐跳结果 |
+| POST | `/api/history` | 将扫描任务保存为历史快照 |
+| GET | `/api/history` | 快照列表 |
+| GET | `/api/history/diff` | 对比两个快照（base / target） |
+| GET / POST | `/api/patrol/status` · `/config` · `/start` · `/stop` | 定时巡检状态、配置与启停 |
+| GET | `/api/scans` | 当前扫描任务列表（刷新恢复用） |
 | GET | `/api/health` | 健康检查 |
 
 ---
@@ -366,6 +407,25 @@ python -m PyInstaller --noconfirm --onefile --uac-admin --name LanScanner ^
 
 **Q：能查出「谁私接了一个和我一样的 IP」吗？**
 可以。冲突行会标红并列出两个 MAC，配合厂商列通常能直接定位到设备类型。
+
+**Q：扫描提示「ARP 探测异常：监听器启动超时 / winpcap is not installed」？**
+
+这是**二层 ARP 能力不可用时的降级提示，不是扫描失败**。此时在线/离线仍由 ICMP 判断，
+MAC 改由 Windows SendARP 补全；但同一 IP 出现多个 MAC 的**冲突检测不可用或可能不完整**。
+
+常见原因与处理：
+
+1. **没装 Npcap**：从 <https://npcap.com> 安装，安装时务必勾选
+   **Install Npcap in WinPcap API-compatible Mode**；装 Wireshark 时如果跳过了 Npcap，也需要补装。
+2. **Npcap 服务异常/被拦截**：检查服务是否运行，安全软件 / EDR 是否拦截 Npcap 驱动。
+3. **权限不足**：用管理员权限运行；`LanScanner.exe` 已带自动提权，确认 UAC 选了「是」。
+4. **网卡不对**：虚拟网卡、VPN、部分无线网卡可能无法抓包，换物理有线网卡再试。
+
+如果目标机器不允许安装 Npcap，保持降级模式即可：扫描、长 Ping、端口探测、路由追踪都不受影响，
+只是不要依赖「冲突」列。新版界面会在右上角直接显示「ARP 降级」，扫描前就能看出来。
+
+新版启动时还会自动检测：把官方 `npcap-1.xx.exe` 放到 `LanScanner.exe` 同目录，重新打开程序，
+按提示回车即可启动安装（也可以从菜单选 `4) 安装 / 修复 Npcap`）。
 
 **Q：会不会影响生产网络？**
 工具只做被动应答收集与轻量 ARP/ICMP 探测，不发送任何配置命令。但大段扫描仍会产生广播风暴风险，生产环境建议在业务低峰期、并适当降低并发。
