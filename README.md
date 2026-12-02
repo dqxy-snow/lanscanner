@@ -380,7 +380,22 @@ python -m PyInstaller --noconfirm --onefile --uac-admin --name LanScanner ^
   --paths . launcher.py
 ```
 
-打包入口是 `launcher.py`（菜单版：1 启动 / 2 改端口 / 3 退出），不是旧版 `run.py`（直接启动）。两个易错点：`--add-data` 的 `web` 必须用**绝对路径**，不要相对于 `--specpath`（否则报 `Unable to find web`）；`--hidden-import app.main` 兜底 launcher 里函数内的动态导入。
+打包入口是 `launcher.py`（菜单版：1 启动 / 2 改端口 / 3 退出 / 4 安装或修复 Npcap），不是旧版 `run.py`（直接启动）。两个易错点：`--add-data` 的 `web` 必须用**绝对路径**，不要相对于 `--specpath`（否则报 `Unable to find web`）；`--hidden-import app.main` 兜底 launcher 里函数内的动态导入。
+
+### 构建离线单文件版（内嵌 Npcap，仅限自用）
+
+标准版靠联网自动下载 Npcap。如果目标机器不能上网、又希望"只拷一个文件"，可以构建内嵌安装包的离线版：
+
+```bash
+python -m PyInstaller --noconfirm --onefile --uac-admin --name LanScanner-offline ^
+  --add-data "<项目绝对路径>\web;web" ^
+  --add-binary "<项目绝对路径>\npcap-1.90.exe;." ^
+  --hidden-import app.main --paths . launcher.py
+```
+
+`--add-binary "...;."` 把安装包放到包内根目录，程序启动时会优先从内嵌目录查找，找不到才回退到「exe 同目录 → tools/ → 联网下载」。产物约 18 MB（比标准版多 1.3 MB）。
+
+> ⚠️ **许可提醒**：Npcap 免费版明确禁止再分发。内嵌安装包的离线版**只能自己或组织内部使用，不要上传到 GitHub Releases、网盘或发给外部人员**。要对外分发，请用标准版（让用户自己从官网下载），或购买 Npcap OEM 授权。
 
 ### 接口一览
 

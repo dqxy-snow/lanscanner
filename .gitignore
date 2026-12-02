@@ -10,6 +10,7 @@ env/
 
 # 打包产物（exe 建议用 GitHub Releases 发布，不进仓库）
 LanScanner.exe
+LanScanner-offline.exe
 build/
 dist/
 *.spec

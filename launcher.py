@@ -101,11 +101,34 @@ def _start_service() -> None:
     main()
 
 
+def _bundled_dir() -> Optional[Path]:
+    """打包时用 --add-binary 内嵌资源所在的临时解压目录。
+
+    只有「离线版」才会把 Npcap 安装包打进来；标准版这里拿到的是空目录，
+    找不到安装包就走自动下载，行为不受影响。
+    """
+    if not getattr(sys, "frozen", False):
+        return None
+    meipass = getattr(sys, "_MEIPASS", None)
+    return Path(meipass) if meipass else None
+
+
 def find_npcap_installer(base_dir: Optional[Path] = None) -> Optional[Path]:
-    """在同目录或 tools/ 下找官方 Npcap 安装包（不匹配卸载程序）。"""
+    """按优先级找官方 Npcap 安装包（不匹配卸载程序）。
+
+    查找顺序：打包内嵌目录 → exe 同目录 → tools/ 子目录。
+    内嵌目录优先，这样离线版不依赖外部文件；同时保留后两者，
+    用户想换成新版本安装包时把文件放到 exe 旁边即可覆盖。
+    """
+    folders = []
+    bundled = _bundled_dir()
+    if bundled is not None:
+        folders.append(bundled)
     base = base_dir or _app_dir()
+    folders.extend([base, base / "tools"])
+
     candidates = []
-    for folder in (base, base / "tools"):
+    for folder in folders:
         if not folder.is_dir():
             continue
         try:
@@ -119,8 +142,13 @@ def find_npcap_installer(base_dir: Optional[Path] = None) -> Optional[Path]:
             continue
     if not candidates:
         return None
-    candidates.sort(key=lambda path: path.name.lower(), reverse=True)
-    return candidates[0]
+    # 内嵌目录排前面，避免被同目录的旧版本抢走
+    bundled_set = {p for p in candidates
+                   if bundled is not None and bundled in p.parents}
+    rest = [p for p in candidates if p not in bundled_set]
+    rest.sort(key=lambda path: path.name.lower(), reverse=True)
+    ordered = sorted(bundled_set, key=lambda path: path.name.lower(), reverse=True) + rest
+    return ordered[0]
 
 
 def _npcap_ready() -> bool:
@@ -238,13 +266,26 @@ def _download_file(url: str, dest: Path) -> bool:
 
 def _run_npcap_installer(installer: Path) -> bool:
     """启动官方安装程序（GUI），等待用户完成。"""
+    run_path = installer
+    bundled = _bundled_dir()
+    if bundled is not None and bundled in installer.parents:
+        # 内嵌版：先拷到系统临时目录再执行，避免 onefile 解压目录被提前清理
+        import shutil
+        import tempfile
+        try:
+            target = Path(tempfile.gettempdir()) / installer.name
+            shutil.copy2(installer, target)
+            run_path = target
+        except OSError:
+            run_path = installer
+
     print()
-    print(f"  安装包: {installer}")
+    print(f"  安装包: {run_path}")
     print("  将启动官方安装程序，请勾选 WinPcap API-compatible Mode。")
     try:
         proc = subprocess.Popen(
-            [str(installer), "/winpcap_mode=yes"],
-            cwd=str(installer.parent),
+            [str(run_path), "/winpcap_mode=yes"],
+            cwd=str(run_path.parent),
         )
     except Exception as exc:
         print(f"  启动安装程序失败: {exc}")
